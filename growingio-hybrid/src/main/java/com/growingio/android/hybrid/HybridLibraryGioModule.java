@@ -37,6 +37,7 @@ public class HybridLibraryGioModule extends LibraryGioModule {
     public void registerComponents(TrackerContext context) {
         context.getRegistry().register(HybridBridge.class, Boolean.class, new HybridBridgeLoader.Factory(context));
         context.getRegistry().register(HybridDom.class, HybridJson.class, new HybridDomLoader.Factory(context));
+        SuperWebView.setupX5WebView();
     }
 
     @Override

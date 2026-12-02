@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-package com.growingio.android.hybrid;
+package com.growingio.android.hybrid.x5;
 
 import android.graphics.Bitmap;
 import android.net.Uri;
@@ -35,16 +35,16 @@ import com.tencent.smtt.sdk.WebView;
 import java.lang.ref.WeakReference;
 
 class WebChromeClientX5Delegate extends com.tencent.smtt.sdk.WebChromeClient {
-    private final WebViewJavascriptBridgeConfiguration bridgeConfiguration;
+    private final String injectScript;
     private final com.tencent.smtt.sdk.WebChromeClient wrapper;
     private static final int MIN_PROGRESS_FOR_HOOK = 60;
     private static final int HOOK_DELAY = 1000;
     private JsSdkInitRunner jsSdkInitRunner;
 
 
-    public WebChromeClientX5Delegate(com.tencent.smtt.sdk.WebChromeClient wrapper, WebViewJavascriptBridgeConfiguration bridgeConfiguration) {
+    public WebChromeClientX5Delegate(com.tencent.smtt.sdk.WebChromeClient wrapper, String injectScript) {
         this.wrapper = wrapper;
-        this.bridgeConfiguration = bridgeConfiguration;
+        this.injectScript = injectScript;
     }
 
     private class JsSdkInitRunner implements Runnable {
@@ -61,12 +61,10 @@ class WebChromeClientX5Delegate extends com.tencent.smtt.sdk.WebChromeClient {
             if (webView == null) {
                 return;
             }
-            String jsId = "_growing_js_sdk";
-            String jsSrc = "https://assets.giocdn.com/sdk/webjs/gdp-full.js";
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-                webView.evaluateJavascript(bridgeConfiguration.injectScriptFile(jsId, jsSrc), null);
+                webView.evaluateJavascript(injectScript, null);
             } else {
-                webView.loadUrl(bridgeConfiguration.injectScriptFile(jsId, jsSrc));
+                webView.loadUrl(injectScript);
             }
         }
     }

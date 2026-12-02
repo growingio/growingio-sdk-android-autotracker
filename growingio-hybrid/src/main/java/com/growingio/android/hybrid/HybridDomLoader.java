@@ -16,7 +16,6 @@
 package com.growingio.android.hybrid;
 
 import android.view.View;
-import android.webkit.WebView;
 
 import com.growingio.android.sdk.TrackerContext;
 import com.growingio.android.sdk.track.listener.Callback;
@@ -25,7 +24,6 @@ import com.growingio.android.sdk.track.modelloader.ModelLoader;
 import com.growingio.android.sdk.track.modelloader.ModelLoaderFactory;
 import com.growingio.android.sdk.track.middleware.hybrid.HybridDom;
 import com.growingio.android.sdk.track.middleware.hybrid.HybridJson;
-import com.growingio.android.sdk.track.utils.ClassExistHelper;
 
 import org.json.JSONObject;
 
@@ -103,16 +101,8 @@ public class HybridDomLoader implements ModelLoader<HybridDom, HybridJson> {
             });
         }
 
-        public SuperWebView getSuperWebView() {
-            if (dom.getView() instanceof WebView) {
-                return SuperWebView.make((WebView) dom.getView());
-            } else if (ClassExistHelper.instanceOfX5WebView(dom.getView())) {
-                return SuperWebView.makeX5((com.tencent.smtt.sdk.WebView) dom.getView());
-            } else if (ClassExistHelper.instanceOfUcWebView(dom.getView())) {
-                return SuperWebView.makeUC((com.uc.webview.export.WebView) dom.getView());
-            } else {
-                return null;
-            }
+        public SuperWebView<? extends View> getSuperWebView() {
+            return SuperWebView.wrap(dom.getView());
         }
 
         @Override

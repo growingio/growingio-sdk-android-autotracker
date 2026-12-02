@@ -1,0 +1,58 @@
+plugins {
+	alias libs.plugins.android.library
+}
+
+android {
+	namespace 'com.growingio.android.hybrid.x5'
+	compileSdk libs.getVersions().getCompileSdk().get().toInteger()
+	defaultConfig {
+		minSdk libs.getVersions().getMinSdk().get().toInteger()
+		versionName libs.versions.growingio.get()
+		versionCode libs.versions.growingioCode.get().toInteger()
+	}
+
+	buildTypes {
+		release {
+			minifyEnabled false
+			proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+			consumerProguardFiles 'consumer-rules.pro'
+		}
+	}
+
+	compileOptions {
+		sourceCompatibility JavaVersion.VERSION_1_8
+		targetCompatibility JavaVersion.VERSION_1_8
+	}
+
+	testOptions {
+		unitTests.all {
+			jacoco {
+				includeNoLocationClasses = true
+				excludes = ['jdk.internal.*']
+			}
+		}
+		unitTests {
+			returnDefaultValues = true
+			includeAndroidResources = true
+		}
+	}
+}
+
+dependencies {
+
+	testImplementation libs.bundles.test
+	testImplementation libs.androidx.test.core
+	testImplementation libs.bundles.androidx
+	testImplementation libs.google.material
+	testImplementation fileTree(include: ['tbs_sdk_*.jar'], dir: '../thirdLibs')
+	testImplementation project(':growingio-autotracker-core')
+
+	// X5 sdk is provided by the app
+	compileOnly fileTree(include: ['tbs_sdk_*.jar'], dir: '../thirdLibs')
+	// X5WebViewInjector is only called by code instrumented by the autotracker plugin
+	compileOnly project(':growingio-autotracker-core')
+	implementation project(':growingio-tracker-core')
+}
+
+apply from: "${rootProject.projectDir}/gradle/publishMavenCentral.gradle"
+apply from: "${rootProject.projectDir}/gradle/jacocoModule.gradle"

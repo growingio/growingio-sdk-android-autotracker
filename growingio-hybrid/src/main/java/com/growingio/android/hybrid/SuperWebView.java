@@ -22,7 +22,9 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 
+import com.growingio.android.hybrid.x5.X5WebViewSupport;
 import com.growingio.android.sdk.track.log.Logger;
+import com.growingio.android.sdk.track.utils.ClassExistHelper;
 import com.growingio.android.sdk.track.utils.ReflectUtil;
 import com.uc.webview.export.internal.android.WebViewAndroid;
 
@@ -30,6 +32,9 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
 abstract class SuperWebView<T extends View> {
+    private static final String TAG = "SuperWebView";
+    private static volatile Class<? extends View> sX5WebViewClass;
+
     private final T mRealWebView;
 
     protected SuperWebView(T realWebView) {
@@ -72,12 +77,48 @@ abstract class SuperWebView<T extends View> {
         return new SystemWebView(webView);
     }
 
-    public static SuperWebView<com.tencent.smtt.sdk.WebView> makeX5(com.tencent.smtt.sdk.WebView webView) {
+    public static SuperWebView<View> makeX5(View webView) {
         return new X5WebView(webView);
     }
 
     public static SuperWebView<com.uc.webview.export.WebView> makeUC(com.uc.webview.export.WebView webView) {
         return new UCWebView(webView);
+    }
+
+    /**
+     * Enable X5 WebView support if hybrid-x5 and the X5 sdk are present. Called when the hybrid module is registered.
+     */
+    static void setupX5WebView() {
+        try {
+            Class<? extends View> x5WebViewClass = X5WebViewSupport.webViewClass();
+            if (x5WebViewClass != null) {
+                sX5WebViewClass = x5WebViewClass;
+                ClassExistHelper.registerWebViewClass(x5WebViewClass);
+            }
+        } catch (NoClassDefFoundError e) {
+            Logger.e(TAG, "hybrid-x5 is missing, X5 WebView is disabled. Replace hybrid-x5 with hybrid-x5-no-op instead of excluding it.", e);
+        }
+    }
+
+    static boolean instanceOfX5WebView(Object view) {
+        Class<? extends View> x5WebViewClass = sX5WebViewClass;
+        return x5WebViewClass != null && x5WebViewClass.isInstance(view);
+    }
+
+    /**
+     * Wrap a supported WebView, return null if the view is not supported.
+     */
+    static SuperWebView<? extends View> wrap(Object view) {
+        if (view instanceof WebView) {
+            return make((WebView) view);
+        }
+        if (instanceOfX5WebView(view)) {
+            return makeX5((View) view);
+        }
+        if (ClassExistHelper.instanceOfUcWebView(view)) {
+            return makeUC((com.uc.webview.export.WebView) view);
+        }
+        return null;
     }
 
     protected WebChromeClient getWebChromeClientReflect(WebView webView) {
@@ -172,46 +213,32 @@ abstract class SuperWebView<T extends View> {
         }
     }
 
-    private static final class X5WebView extends SuperWebView<com.tencent.smtt.sdk.WebView> {
+    private static final class X5WebView extends SuperWebView<View> {
+        private static final String JS_SDK_ID = "_growing_js_sdk";
+        private static final String JS_SDK_SRC = "https://assets.giocdn.com/sdk/webjs/gdp-full.js";
 
-        protected X5WebView(com.tencent.smtt.sdk.WebView realWebView) {
+        protected X5WebView(View realWebView) {
             super(realWebView);
         }
 
         @Override
         public void setJavaScriptEnabled(boolean flag) {
-            getRealWebView().getSettings().setJavaScriptEnabled(flag);
+            X5WebViewSupport.setJavaScriptEnabled(getRealWebView(), flag);
         }
 
         @Override
         public void addJavascriptInterface(Object obj, String interfaceName) {
-            getRealWebView().addJavascriptInterface(obj, interfaceName);
+            X5WebViewSupport.addJavascriptInterface(getRealWebView(), obj, interfaceName);
         }
 
         @Override
-        public void evaluateJavascript(String script, final ValueCallback<String> resultCallback) {
-            getRealWebView().evaluateJavascript(script, new com.tencent.smtt.sdk.ValueCallback<String>() {
-                @Override
-                public void onReceiveValue(String s) {
-                    if (resultCallback != null) {
-                        resultCallback.onReceiveValue(s);
-                    }
-                }
-            });
+        public void evaluateJavascript(String script, ValueCallback<String> resultCallback) {
+            X5WebViewSupport.evaluateJavascript(getRealWebView(), script, resultCallback);
         }
 
         @Override
         public void wrapperWebChromeClient(WebViewJavascriptBridgeConfiguration bridgeConfiguration) {
-            com.tencent.smtt.sdk.WebView webView = getRealWebView();
-            com.tencent.smtt.sdk.WebChromeClient existChromeClient = webView.getWebChromeClient();
-            if (existChromeClient instanceof WebChromeClientX5Delegate) {
-                Logger.d("X5WebView", "setWebChromeClient: existChromeClient is WebChromeClientX5Delegate");
-                return;
-            }
-            WebChromeClientX5Delegate delegateClient = new WebChromeClientX5Delegate(
-                    existChromeClient == null ? new com.tencent.smtt.sdk.WebChromeClient() : existChromeClient,
-                    bridgeConfiguration);
-            webView.setWebChromeClient(delegateClient);
+            X5WebViewSupport.wrapWebChromeClient(getRealWebView(), bridgeConfiguration.injectScriptFile(JS_SDK_ID, JS_SDK_SRC));
         }
     }
 

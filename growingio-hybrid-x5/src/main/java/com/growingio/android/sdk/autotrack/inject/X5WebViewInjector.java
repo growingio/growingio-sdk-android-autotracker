@@ -22,6 +22,10 @@ import com.tencent.smtt.sdk.WebView;
 
 import java.util.Map;
 
+/**
+ * Only called by code instrumented by the autotracker plugin, so autotracker-core is always present at runtime.
+ * The class name and method signatures must not change, they are referenced by instrumented code.
+ */
 public class X5WebViewInjector {
     private static final String TAG = "X5WebViewInjector";
 

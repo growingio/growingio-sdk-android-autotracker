@@ -327,7 +327,7 @@ public class Tracker {
     /**
      * inject webview javaInterface bridge.
      *
-     * @param webView:WebView or com.tencent.smtt.sdk.WebView or com.uc.webview.export.WebView
+     * @param webView:WebView, com.uc.webview.export.WebView or WebView registered by optional modules
      */
     @UiThread
     public void bridgeWebView(View webView) {
@@ -335,7 +335,7 @@ public class Tracker {
         if (ClassExistHelper.isWebView(webView)) {
             bridgeInnerWebView(webView);
         } else {
-            Logger.e(TAG, "please check your " + webView.getClass().getName() + "is WebView or com.tencent.smtt.sdk.WebView or com.uc.webview.export.WebView");
+            Logger.e(TAG, "please check your " + webView.getClass().getName() + " is a supported WebView");
         }
     }
 

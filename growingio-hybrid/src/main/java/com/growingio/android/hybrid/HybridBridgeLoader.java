@@ -15,14 +15,13 @@
  */
 package com.growingio.android.hybrid;
 
-import android.webkit.WebView;
+import android.view.View;
 
 import com.growingio.android.sdk.TrackerContext;
 import com.growingio.android.sdk.track.modelloader.DataFetcher;
 import com.growingio.android.sdk.track.modelloader.ModelLoader;
 import com.growingio.android.sdk.track.modelloader.ModelLoaderFactory;
 import com.growingio.android.sdk.track.middleware.hybrid.HybridBridge;
-import com.growingio.android.sdk.track.utils.ClassExistHelper;
 
 /**
  * <p>
@@ -70,15 +69,11 @@ public class HybridBridgeLoader implements ModelLoader<HybridBridge, Boolean> {
 
         @Override
         public Boolean executeData() {
-            if (bridge.getView() instanceof WebView) {
-                hybridBridgeProvider.bridgeForWebView(SuperWebView.make((WebView) bridge.getView()));
-            } else if (ClassExistHelper.instanceOfX5WebView(bridge.getView())) {
-                hybridBridgeProvider.bridgeForWebView(SuperWebView.makeX5((com.tencent.smtt.sdk.WebView) bridge.getView()));
-            } else if (ClassExistHelper.instanceOfUcWebView(bridge.getView())) {
-                hybridBridgeProvider.bridgeForWebView(SuperWebView.makeUC((com.uc.webview.export.WebView) bridge.getView()));
-            } else {
+            SuperWebView<? extends View> superWebView = SuperWebView.wrap(bridge.getView());
+            if (superWebView == null) {
                 return false;
             }
+            hybridBridgeProvider.bridgeForWebView(superWebView);
             return true;
         }
 
