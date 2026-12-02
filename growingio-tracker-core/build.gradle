@@ -63,10 +63,10 @@ android {
 dependencies {
 	//implementation libs.kotlin.stdlib
 
-	compileOnly fileTree(dir: '../thirdLibs', include: ['*.jar'])
+	compileOnly fileTree(dir: '../thirdLibs', include: ['uc_webview_sdk-*.jar'])
 	compileOnly libs.bundles.androidx
 
-	testImplementation fileTree(dir: '../thirdLibs', include: ['*.jar'])
+	testImplementation fileTree(dir: '../thirdLibs', include: ['uc_webview_sdk-*.jar'])
 	testImplementation libs.bundles.test
 	testImplementation libs.androidx.test.core
 	testImplementation libs.bundles.androidx

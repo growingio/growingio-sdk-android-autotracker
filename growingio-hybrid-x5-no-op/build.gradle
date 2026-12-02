@@ -1,0 +1,26 @@
+plugins {
+	alias libs.plugins.android.library
+}
+
+android {
+	namespace 'com.growingio.android.hybrid.x5.noop'
+	compileSdk libs.getVersions().getCompileSdk().get().toInteger()
+	defaultConfig {
+		minSdk libs.getVersions().getMinSdk().get().toInteger()
+		versionName libs.versions.growingio.get()
+		versionCode libs.versions.growingioCode.get().toInteger()
+	}
+
+	buildTypes {
+		release {
+			minifyEnabled false
+		}
+	}
+
+	compileOptions {
+		sourceCompatibility JavaVersion.VERSION_1_8
+		targetCompatibility JavaVersion.VERSION_1_8
+	}
+}
+
+apply from: "${rootProject.projectDir}/gradle/publishMavenCentral.gradle"

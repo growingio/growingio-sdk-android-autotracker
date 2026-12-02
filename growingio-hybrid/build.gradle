@@ -43,10 +43,13 @@ dependencies {
 	testImplementation libs.bundles.test
 	testImplementation libs.androidx.test.core
 	testImplementation libs.androidx.appcompat
-	testImplementation fileTree(include: ['*.jar'], dir: '../thirdLibs')
+	testImplementation fileTree(include: ['uc_webview_sdk-*.jar'], dir: '../thirdLibs')
+	testImplementation fileTree(include: ['tbs_sdk_*.jar'], dir: '../thirdLibs')
 
-	compileOnly fileTree(include: ['*.jar'], dir: '../thirdLibs')
+	compileOnly fileTree(include: ['uc_webview_sdk-*.jar'], dir: '../thirdLibs')
 	implementation project(':growingio-tracker-core')
+	// replace it with hybrid-x5-no-op to remove all X5 references
+	implementation project(':growingio-hybrid-x5')
 	implementation project(":growingio-annotation")
 	annotationProcessor project(":growingio-annotation:compiler")
 }

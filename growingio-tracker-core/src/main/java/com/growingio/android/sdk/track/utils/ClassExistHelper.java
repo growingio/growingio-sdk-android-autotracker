@@ -15,16 +15,19 @@
  */
 package com.growingio.android.sdk.track.utils;
 
+import android.view.View;
 import android.webkit.WebView;
 import android.widget.AdapterView;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.fragment.app.Fragment;
 
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
 public class ClassExistHelper {
     public static boolean sHasAndroidXViewPager;
     public static boolean sHasAndroidXListMenuItemView;
-    private static final boolean HAS_X5_WEBVIEW;
     private static final boolean HAS_UC_WEBVIEW;
     private static final boolean HAS_ANDROIDX_RECYCLERVIEW;
     private static final boolean HAS_ANDROIDX_SWIPE_REFRESH;
@@ -41,8 +44,12 @@ public class ClassExistHelper {
     private static final String SUPPORT_LIST_MENU_ITEM_CLASS = "android.support.v7.view.menu.ListMenuItemView";
     private static final String SUPPORT_TOOLBAR_CLASS = "android.support.v7.widget.Toolbar";
 
+    /**
+     * WebView classes registered by optional modules, such as hybrid-x5.
+     */
+    private static final List<Class<? extends View>> EXTRA_WEBVIEW_CLASSES = new CopyOnWriteArrayList<>();
+
     static {
-        HAS_X5_WEBVIEW = hasClass("com.tencent.smtt.sdk.WebView");
         HAS_UC_WEBVIEW = hasClass("com.uc.webview.export.WebView");
         HAS_ANDROIDX_RECYCLERVIEW = hasClass("androidx.recyclerview.widget.RecyclerView");
         sHasAndroidXViewPager = hasClass("androidx.viewpager.widget.ViewPager");
@@ -93,8 +100,25 @@ public class ClassExistHelper {
 
     public static boolean isWebView(Object view) {
         return view instanceof WebView
-                || ClassExistHelper.instanceOfX5WebView(view)
-                || ClassExistHelper.instanceOfUcWebView(view);
+                || ClassExistHelper.instanceOfUcWebView(view)
+                || ClassExistHelper.instanceOfRegisteredWebView(view);
+    }
+
+    /**
+     * Register a third-party WebView class so that {@link #isWebView(Object)} can recognize it.
+     */
+    public static void registerWebViewClass(Class<? extends View> webViewClass) {
+        if (webViewClass != null && !EXTRA_WEBVIEW_CLASSES.contains(webViewClass)) {
+            EXTRA_WEBVIEW_CLASSES.add(webViewClass);
+        }
+    }
+
+    public static boolean instanceOfRegisteredWebView(Object view) {
+        if (view == null) return false;
+        for (Class<? extends View> webViewClass : EXTRA_WEBVIEW_CLASSES) {
+            if (webViewClass.isInstance(view)) return true;
+        }
+        return false;
     }
 
     public static boolean instanceOfAndroidXRecyclerView(Object view) {
@@ -107,10 +131,6 @@ public class ClassExistHelper {
 
     public static boolean instanceofAndroidXSwipeRefreshLayout(Object view) {
         return HAS_ANDROIDX_SWIPE_REFRESH && view instanceof androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
-    }
-
-    public static boolean instanceOfX5WebView(Object view) {
-        return HAS_X5_WEBVIEW && view instanceof com.tencent.smtt.sdk.WebView;
     }
 
     public static boolean instanceOfUcWebView(Object view) {

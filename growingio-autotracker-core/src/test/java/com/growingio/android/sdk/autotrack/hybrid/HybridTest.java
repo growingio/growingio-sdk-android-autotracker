@@ -25,7 +25,6 @@ import com.growingio.android.sdk.autotrack.Autotracker;
 import com.growingio.android.sdk.autotrack.RobolectricActivity;
 import com.growingio.android.sdk.autotrack.inject.UcWebViewInjector;
 import com.growingio.android.sdk.autotrack.inject.WebViewInjector;
-import com.growingio.android.sdk.autotrack.inject.X5WebViewInjector;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -63,13 +62,6 @@ public class HybridTest {
         UcWebViewInjector.ucWebViewLoadData(ucWebView, "<html></html>", "text", "UTF8");
         UcWebViewInjector.ucWebViewLoadDataWithBaseURL(ucWebView, "https://www.baidu.com/", "<p>", "text", "UTF8", "https://www/growingio.com/");
         UcWebViewInjector.ucWebViewPostUrl(ucWebView, "https://www.baidu.com/", null);
-
-        com.tencent.smtt.sdk.WebView x5WebView = new com.tencent.smtt.sdk.WebView(activity);
-        X5WebViewInjector.x5WebViewLoadUrl(x5WebView, "https://www.baidu.com/");
-        X5WebViewInjector.x5WebViewLoadUrl(x5WebView, "https://www.baidu.com/", new HashMap<>());
-        X5WebViewInjector.x5WebViewLoadData(x5WebView, "<html></html>", "text", "UTF8");
-        X5WebViewInjector.x5WebViewLoadDataWithBaseURL(x5WebView, "https://www.baidu.com/", "<p>", "text", "UTF8", "https://www/growingio.com/");
-        X5WebViewInjector.x5WebViewPostUrl(x5WebView, "https://www.baidu.com/", null);
 
     }
 }

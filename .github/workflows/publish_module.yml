@@ -11,6 +11,8 @@ on:
           options:
             - autotracker-bom
             - growingio-hybrid
+            - growingio-hybrid-x5
+            - growingio-hybrid-x5-no-op
             - growingio-ads
             - growingio-abtest
             - growingio-apm

@@ -18,6 +18,7 @@ package com.growingio.android.hybrid;
 
 import android.app.Application;
 import android.webkit.WebView;
+import android.widget.FrameLayout;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -33,10 +34,12 @@ import com.growingio.android.sdk.track.events.ConversionVariablesEvent;
 import com.growingio.android.sdk.track.events.LoginUserAttributesEvent;
 import com.growingio.android.sdk.track.events.VisitorAttributesEvent;
 import com.growingio.android.sdk.track.listener.Callback;
+import com.growingio.android.sdk.track.middleware.hybrid.HybridBridge;
 import com.growingio.android.sdk.track.providers.ConfigurationProvider;
 import com.growingio.android.sdk.track.providers.EventBuilderProvider;
 import com.growingio.android.sdk.track.providers.TrackerLifecycleProviderFactory;
 import com.growingio.android.sdk.track.providers.UserInfoProvider;
+import com.growingio.android.sdk.track.utils.ClassExistHelper;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -133,6 +136,20 @@ public class HybridTest {
                 System.out.println("onFailed");
             }
         });
+    }
+
+    @Test
+    public void x5WebViewTest() {
+        RobolectricActivity activity = Robolectric.buildActivity(RobolectricActivity.class).create().get();
+        com.tencent.smtt.sdk.WebView x5WebView = new com.tencent.smtt.sdk.WebView(activity);
+        Truth.assertThat(ClassExistHelper.isWebView(x5WebView)).isTrue();
+        Truth.assertThat(SuperWebView.wrap(x5WebView)).isNotNull();
+        Truth.assertThat(SuperWebView.wrap(new WebView(activity))).isNotNull();
+        Truth.assertThat(SuperWebView.wrap(new FrameLayout(activity))).isNull();
+
+        HybridBridgeProvider hybridBridgeProvider = context.getProvider(HybridBridgeProvider.class);
+        Truth.assertThat(new HybridBridgeLoader.HybridDataFetcher(new HybridBridge(x5WebView), hybridBridgeProvider).executeData()).isTrue();
+        Truth.assertThat(new HybridBridgeLoader.HybridDataFetcher(new HybridBridge(new FrameLayout(activity)), hybridBridgeProvider).executeData()).isFalse();
     }
 
     @Test

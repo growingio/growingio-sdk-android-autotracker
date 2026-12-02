@@ -82,7 +82,7 @@ public class UtilsTest {
         Truth.assertThat(ClassExistHelper.instanceOfSupportViewPager(new ViewPager(activity, null))).isFalse();
 
         Truth.assertThat(ClassExistHelper.instanceOfUcWebView(new WebView(activity, null))).isFalse();
-        Truth.assertThat(ClassExistHelper.instanceOfX5WebView(new WebView(activity, null))).isFalse();
+        Truth.assertThat(ClassExistHelper.instanceOfRegisteredWebView(new WebView(activity, null))).isFalse();
         Truth.assertThat(ClassExistHelper.isListView(new ListView(activity, null))).isTrue();
         Truth.assertThat(ClassExistHelper.isWebView(new WebView(activity, null))).isTrue();
     }
