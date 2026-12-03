@@ -214,8 +214,20 @@ public class HybridTest {
 
         configurationProvider.core().setForceLogin(true);
         ForceLoginProvider forceLoginProvider = context.getProvider(ForceLoginProvider.class);
+        Truth.assertThat(forceLoginProvider.identify("previous-visitor")).isTrue();
+        forceLoginProvider.setup(context);
+        JSONObject locked = niceParse(webInterface.getNativeIdentity());
+        Truth.assertThat(locked.optString("deviceId")).isEqualTo("previous-visitor");
+        Truth.assertThat(locked.optBoolean("dataCollectionEnabled", true)).isFalse();
+
         Truth.assertThat(forceLoginProvider.identify("visitor-hybrid")).isTrue();
-        Truth.assertThat(niceParse(webInterface.getNativeIdentity()).optString("deviceId")).isEqualTo("visitor-hybrid");
+        JSONObject unlocked = niceParse(webInterface.getNativeIdentity());
+        Truth.assertThat(unlocked.optString("deviceId")).isEqualTo("visitor-hybrid");
+        Truth.assertThat(unlocked.optBoolean("dataCollectionEnabled", false)).isTrue();
+
+        configurationProvider.core().setDataCollectionEnabled(false);
+        Truth.assertThat(niceParse(webInterface.getNativeIdentity()).optBoolean("dataCollectionEnabled", true)).isFalse();
+        configurationProvider.core().setDataCollectionEnabled(true);
         context.getSharedPreferences("growing3_force_login", android.content.Context.MODE_PRIVATE).edit().clear().commit();
         forceLoginProvider.setup(context);
         configurationProvider.core().setForceLogin(false);
