@@ -265,18 +265,16 @@ public class Tracker {
 
     /**
      * Sets the visitor ID for this launch when force login is enabled.
-     * Event upload resumes after the visitor ID has been written to pending events.
-     * Only the first valid call in each launch is accepted.
+     * The first valid call in each launch updates the in-memory identity before returning;
+     * pending event confirmation and upload run on the SDK thread.
      */
     public void identify(final String deviceId) {
         if (!isInited) return;
-        TrackMainThread.trackMain().postActionToTrackMain(() -> {
-            ForceLoginProvider forceLoginProvider = trackerContext.getProvider(ForceLoginProvider.class);
-            if (forceLoginProvider.identify(deviceId)) {
-                EventSenderProvider eventSenderProvider = trackerContext.getProvider(EventSenderProvider.class);
-                eventSenderProvider.onIdentify();
-            }
-        });
+        ForceLoginProvider forceLoginProvider = trackerContext.getProvider(ForceLoginProvider.class);
+        if (forceLoginProvider.identify(deviceId)) {
+            EventSenderProvider sender = trackerContext.getProvider(EventSenderProvider.class);
+            TrackMainThread.trackMain().postActionToTrackMain(sender::onIdentify);
+        }
     }
 
     public String getDeviceId() {

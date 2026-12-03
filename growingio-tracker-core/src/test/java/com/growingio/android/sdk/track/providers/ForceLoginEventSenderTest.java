@@ -65,6 +65,7 @@ import org.robolectric.util.ReflectionHelpers;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -72,6 +73,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 @Config(manifest = Config.NONE)
@@ -316,6 +318,133 @@ public class ForceLoginEventSenderTest {
 
         PersistentDataProvider persistentDataProvider = context.getProvider(PersistentDataProvider.class);
         Truth.assertThat(persistentDataProvider.getDeviceId()).isEmpty();
+    }
+
+    @Test
+    public void identifyIsVisibleWhileTrackMainIsBusy() throws Exception {
+        context.getConfigurationProvider().core().setDataCollectionEnabled(false);
+        CountDownLatch busy = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        TrackMainThread.trackMain().postActionToTrackMain(() -> {
+            busy.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            Truth.assertThat(busy.await(5, TimeUnit.SECONDS)).isTrue();
+            tracker.identify("visitor-A");
+            Truth.assertThat(tracker.getDeviceId()).isEqualTo("visitor-A");
+            tracker.identify("visitor-B");
+            Truth.assertThat(tracker.getDeviceId()).isEqualTo("visitor-A");
+        } finally {
+            release.countDown();
+        }
+        Truth.assertThat(afterIdentifyWork().await(5, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    public void identifyInDynamicPropertiesConfirmsEarlierAndCurrentEvents() throws Exception {
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, new JsonDataLoader.Factory());
+        CustomEvent earlierPending = customEvent("earlier-pending");
+        eventSenderProvider.cacheEvent(earlierPending);
+        List<byte[]> requests = new ArrayList<>();
+        eventSenderProvider.setEventNetSender((events, mediaType) -> {
+            requests.add(events);
+            return new SendResponse(204, 1000L);
+        });
+        tracker.setDynamicGeneralPropsGenerator(() -> {
+            tracker.identify("visitor-dynamic");
+            return Collections.singletonMap("source", "dynamic");
+        });
+        FutureTask<CustomEvent> build = new FutureTask<>(() -> {
+            CustomEvent event = (CustomEvent) context.getEventBuilderProvider()
+                    .onGenerateGEvent(new CustomEvent.Builder().setEventName("from-callback"));
+            eventSenderProvider.sendEvent(event);
+            return event;
+        });
+        TrackMainThread.trackMain().postActionToTrackMain(build);
+        CustomEvent event = build.get(5, TimeUnit.SECONDS);
+        Truth.assertThat(event.getDeviceId()).isEqualTo("visitor-dynamic");
+        Truth.assertThat(event.isForceLoginPending()).isFalse();
+        Truth.assertThat(afterIdentifyWork().await(5, TimeUnit.SECONDS)).isTrue();
+
+        Map<String, String> uploaded = new HashMap<>();
+        for (byte[] request : requests) {
+            uploaded.putAll(jsonDeviceIds(request));
+        }
+        Truth.assertThat(uploaded).containsExactly("earlier-pending", "visitor-dynamic", "from-callback", "visitor-dynamic");
+        Truth.assertThat(pendingFlags()).isEmpty();
+    }
+
+    @Test
+    public void identifyOrdersFlushBehindQueuedDataCollectionChanges() throws Exception {
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, new JsonDataLoader.Factory());
+        CustomEvent pending = customEvent("queued-before-opt-out");
+        eventSenderProvider.cacheEvent(pending);
+        List<byte[]> requests = new ArrayList<>();
+        eventSenderProvider.setEventNetSender((events, mediaType) -> {
+            requests.add(events);
+            return new SendResponse(204, 1000L);
+        });
+
+        CountDownLatch busy = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        TrackMainThread.trackMain().postActionToTrackMain(() -> {
+            busy.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            Truth.assertThat(busy.await(5, TimeUnit.SECONDS)).isTrue();
+            tracker.setDataCollectionEnabled(false);
+            tracker.identify("visitor-opt-out");
+            Truth.assertThat(tracker.getDeviceId()).isEqualTo("visitor-opt-out");
+        } finally {
+            release.countDown();
+        }
+        Truth.assertThat(afterIdentifyWork().await(5, TimeUnit.SECONDS)).isTrue();
+        Truth.assertThat(requests).isEmpty();
+        Truth.assertThat(pendingFlags()).containsExactly(0);
+        Truth.assertThat(jsonDeviceIds(queryEvents(pending).getData()))
+                .containsExactly("queued-before-opt-out", "visitor-opt-out");
+
+        restartTracker();
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, new JsonDataLoader.Factory());
+        context.getConfigurationProvider().core().setDataCollectionEnabled(false);
+        eventSenderProvider.setEventNetSender((events, mediaType) -> {
+            requests.add(events);
+            return new SendResponse(204, 1000L);
+        });
+        CountDownLatch busyOptIn = new CountDownLatch(1);
+        CountDownLatch releaseOptIn = new CountDownLatch(1);
+        TrackMainThread.trackMain().postActionToTrackMain(() -> {
+            busyOptIn.countDown();
+            try {
+                releaseOptIn.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            Truth.assertThat(busyOptIn.await(5, TimeUnit.SECONDS)).isTrue();
+            tracker.setDataCollectionEnabled(true);
+            tracker.identify("visitor-opt-in");
+        } finally {
+            releaseOptIn.countDown();
+        }
+        Truth.assertThat(afterIdentifyWork().await(5, TimeUnit.SECONDS)).isTrue();
+        Map<String, String> uploadedAfterOptIn = new HashMap<>();
+        for (byte[] request : requests) {
+            uploadedAfterOptIn.putAll(jsonDeviceIds(request));
+        }
+        Truth.assertThat(uploadedAfterOptIn).containsEntry("queued-before-opt-out", "visitor-opt-out");
+        Truth.assertThat(uploadedAfterOptIn).containsEntry("VISIT", "visitor-opt-in");
     }
 
     @Test
@@ -592,7 +721,8 @@ public class ForceLoginEventSenderTest {
         Map<String, String> result = new HashMap<>();
         JSONArray events = new JSONArray(new String(data));
         for (int i = 0; i < events.length(); i++) {
-            result.put(events.getJSONObject(i).getString("eventName"), events.getJSONObject(i).getString("deviceId"));
+            JSONObject event = events.getJSONObject(i);
+            result.put(event.optString("eventName", event.getString("eventType")), event.getString("deviceId"));
         }
         return result;
     }
