@@ -24,6 +24,7 @@ import com.growingio.android.sdk.track.middleware.format.EventByteArray;
 import com.growingio.android.sdk.track.middleware.format.EventFormatData;
 import com.growingio.android.sdk.track.modelloader.DataFetcher;
 
+import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -83,6 +84,45 @@ public class ProtocolDataTest {
             Truth.assertThat(true).isFalse();
         }
 
+    }
+
+    @Test
+    public void malformedEventDoesNotBlockBatch() throws InvalidProtocolBufferException {
+        ArrayList<byte[]> arrayList = new ArrayList<>();
+        arrayList.add(new byte[]{(byte) 0xFF, (byte) 0xFF, (byte) 0xFF});
+        arrayList.add(cachedEvent("pending", "generated-device"));
+
+        EventFormatData eventData = EventFormatData.merge(arrayList);
+        EventByteArray data = new ProtobufDataFetcher(eventData).executeData();
+
+        EventV3Protocol.EventV3List list = EventV3Protocol.EventV3List.parseFrom(data.getBodyData());
+        Truth.assertThat(list.getValuesCount()).isEqualTo(1);
+        Truth.assertThat(list.getValues(0).getDeviceId()).isEqualTo("generated-device");
+    }
+
+    @Test
+    public void replacingStoredDeviceIdPreservesLegacyJson() throws Exception {
+        byte[] legacy = "{\"deviceId\":\"generated\",\"eventName\":\"legacy\"}".getBytes();
+        EventFormatData event = EventFormatData.replaceDeviceId(legacy, "  visitor-001  ");
+
+        EventByteArray updated = new ProtobufDataFetcher(event).executeData();
+
+        Truth.assertThat(updated.getMediaType()).isEqualTo("application/json");
+        JSONObject stored = new JSONObject(new String(updated.getBodyData()));
+        Truth.assertThat(stored.getString("deviceId")).isEqualTo("  visitor-001  ");
+        Truth.assertThat(stored.getString("eventName")).isEqualTo("legacy");
+    }
+
+    private byte[] cachedEvent(String eventName, String deviceId) throws InvalidProtocolBufferException {
+        CustomEvent customEvent = new CustomEvent.Builder()
+                .setEventName(eventName)
+                .build();
+        return EventV3Protocol.EventV3Dto
+                .parseFrom(EventProtocolTransfer.protocolByte(customEvent))
+                .toBuilder()
+                .setDeviceId(deviceId)
+                .build()
+                .toByteArray();
     }
 
 }

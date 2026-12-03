@@ -95,6 +95,9 @@ public class DatabaseDataFetcher implements DataFetcher<EventDbResult> {
             dataManager.removeAllEvents();
             dbResult.setSuccess(true);
             return dbResult;
+        } else if (database.getDbOp() == EventDatabase.DATABASE_OP_CONFIRM_PENDING_EVENTS) {
+            dbResult.setSuccess(dataManager.confirmPendingEvents());
+            return dbResult;
         }
         dbResult.setSuccess(false);
         return dbResult;

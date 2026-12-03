@@ -51,6 +51,7 @@ public class EventSenderProvider implements TrackerLifecycleProvider {
 
     private TrackerContext context;
     private ConfigurationProvider configurationProvider;
+    private ForceLoginProvider forceLoginProvider;
     private EventSenderProvider.SendHandler sendHandler;
     private IEventNetSender eventNetSender;
     private ProcessLock processLock;
@@ -60,23 +61,28 @@ public class EventSenderProvider implements TrackerLifecycleProvider {
     @SuppressWarnings("WrongConstant")
     public void setup(TrackerContext context) {
         configurationProvider = context.getConfigurationProvider();
+        forceLoginProvider = context.getProvider(ForceLoginProvider.class);
         long dataUploadInterval = configurationProvider.core().isDebugEnabled() ? 0L : configurationProvider.core().getDataUploadInterval();
 
         sharedPreferences = context.getSharedPreferences("growing3_sender", Context.MODE_PRIVATE);
         processLock = new ProcessLock(context, EventSenderProvider.class.getName());
         eventNetSender = new EventHttpSender(context);
+        this.context = context;
 
         HandlerThread thread = new HandlerThread(EventSenderProvider.class.getName());
         thread.start();
         sendHandler = new EventSenderProvider.SendHandler(thread.getLooper(), dataUploadInterval * 1000L);
-
-        this.context = context;
     }
 
     public void flush() {
         if (sendHandler != null && configurationProvider.core().isDataCollectionEnabled()) {
             sendHandler.flush();
         }
+    }
+
+    public void onIdentify() {
+        // Commit the identity locally even when collection is disabled or the network is unavailable.
+        sendHandler.flush();
     }
 
     @Override
@@ -197,8 +203,21 @@ public class EventSenderProvider implements TrackerLifecycleProvider {
      * @param onlyInstant true -- 仅发送实时消息
      */
     void sendEvents(boolean onlyInstant) {
+        if (!forceLoginProvider.canSend()) {
+            Logger.d(TAG, "Force login is enabled, delay upload.");
+            return;
+        }
         if (processLock == null || !processLock.isAcquired()) {
             Logger.w(TAG, "sdk sendEvents will in main process,not in sub process.");
+            return;
+        }
+        if (!configurationProvider.core().isDataCollectionEnabled()) {
+            if (forceLoginProvider.isForceLoginEnabled()) {
+                confirmPendingEvents();
+            }
+            return;
+        }
+        if (forceLoginProvider.isNewSaaS() && !confirmPendingEvents()) {
             return;
         }
 
@@ -217,6 +236,7 @@ public class EventSenderProvider implements TrackerLifecycleProvider {
         }
 
         boolean succeeded = true;
+        boolean needConfirmBeforeQuery = false;
         long cellularDataLimit = configurationProvider.core().getCellularDataLimit();
         long cellularDataLimitTotal = cellularDataLimit * 1024L * 1024L;
         for (int policy : uploadEvents) {
@@ -231,6 +251,10 @@ public class EventSenderProvider implements TrackerLifecycleProvider {
                     Logger.w(TAG, "Today's mobile data is exhausted");
                     break;
                 }
+                if (needConfirmBeforeQuery && forceLoginProvider.isNewSaaS() && !confirmPendingEvents()) {
+                    return;
+                }
+                needConfirmBeforeQuery = true;
                 EventDbResult dbResult = databaseOperation(EventDatabase.query(policy, numOfMaxEventsPerRequest()));
                 if (dbResult.isSuccess() && dbResult.getSum() > 0) {
                     if (eventNetSender == null) {
@@ -270,6 +294,14 @@ public class EventSenderProvider implements TrackerLifecycleProvider {
                 }
             } while (succeeded);
         }
+    }
+
+    private boolean confirmPendingEvents() {
+        boolean confirmed = databaseOperation(EventDatabase.confirmPendingEvents()).isSuccess();
+        if (!confirmed) {
+            sendHandler.backoff();
+        }
+        return confirmed;
     }
 
     EventDbResult getGEventsFromPolicy(int policy) {
@@ -370,7 +402,7 @@ public class EventSenderProvider implements TrackerLifecycleProvider {
                 case MSG_SEND_UNINSTANT_EVENTS:
                     removeMessages(MSG_SEND_UNINSTANT_EVENTS);
                     safelySendEvents(false);
-                    if (backoffUploadInterval > 0) {
+                    if (backoffUploadInterval > 0 && !hasMessages(MSG_SEND_UNINSTANT_EVENTS)) {
                         sendEmptyMessageDelayed(MSG_SEND_UNINSTANT_EVENTS, backoffUploadInterval);
                     }
                     break;

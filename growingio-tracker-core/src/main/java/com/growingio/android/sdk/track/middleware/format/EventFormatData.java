@@ -29,10 +29,13 @@ public class EventFormatData {
 
     public static final int DATA_FORMAT_EVENT = 0;
     public static final int DATA_FORMAT_MERGE = 1;
+    public static final int DATA_REPLACE_DEVICE_ID = 2;
 
     private int eventOp;
     private GEvent event;
+    private byte[] storedEvent;
     private List<byte[]> events;
+    private String pendingDeviceIdReplacement;
 
     public GEvent getEvent() {
         return event;
@@ -46,10 +49,26 @@ public class EventFormatData {
         return events;
     }
 
+    public byte[] getStoredEvent() {
+        return storedEvent;
+    }
+
+    public String getPendingDeviceIdReplacement() {
+        return pendingDeviceIdReplacement;
+    }
+
     public static EventFormatData format(GEvent event) {
         EventFormatData fd = new EventFormatData();
         fd.event = event;
         fd.eventOp = DATA_FORMAT_EVENT;
+        return fd;
+    }
+
+    public static EventFormatData replaceDeviceId(byte[] storedEvent, String deviceId) {
+        EventFormatData fd = new EventFormatData();
+        fd.storedEvent = storedEvent;
+        fd.pendingDeviceIdReplacement = deviceId;
+        fd.eventOp = DATA_REPLACE_DEVICE_ID;
         return fd;
     }
 
