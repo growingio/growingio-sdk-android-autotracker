@@ -90,16 +90,11 @@ public class JsonDataFetcher implements FormatDataFetcher<EventByteArray> {
         }
         StringBuilder sb = new StringBuilder("[");
         int length = events.size();
-        for (int i = 0; i < events.size(); i++) {
-            byte[] data = events.get(i);
+        for (byte[] data : events) {
             length -= 1;
             if (data.length > 0) {
                 String event = new String(data);
                 if (event.startsWith("{") && event.endsWith("}")) { //ensure json format
-                    if (eventData.isForceLoginPending(i)) {
-                        String updated = EventBuilderProvider.replaceJsonDeviceId(event, eventData.getPendingDeviceIdReplacement());
-                        if (updated != null) event = updated;
-                    }
                     sb.append(event);
                     if (length > 0) {
                         sb.append(",");

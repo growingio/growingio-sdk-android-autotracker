@@ -69,8 +69,7 @@ public class DatabaseDataFetcher implements DataFetcher<EventDbResult> {
             assertCondition(database.getLimit() > 0
                             && database.getPolicy() >= SEND_POLICY_INSTANT,
                     "leak necessary param");
-            dataManager.queryEvents(database.getPolicy(), database.getLimit(), database.getPendingDeviceIdReplacement(),
-                    database.getConfirmedDeviceId(), dbResult);
+            dataManager.queryEvents(database.getPolicy(), database.getLimit(), dbResult);
             return dbResult;
         } else if (database.getDbOp() == EventDatabase.DATABASE_OP_DELETE) {
             assertCondition(database.getLastId() > 0
@@ -97,9 +96,7 @@ public class DatabaseDataFetcher implements DataFetcher<EventDbResult> {
             dbResult.setSuccess(true);
             return dbResult;
         } else if (database.getDbOp() == EventDatabase.DATABASE_OP_CONFIRM_PENDING_EVENTS) {
-            String deviceId = database.getConfirmedDeviceId();
-            assertCondition(!TextUtils.isEmpty(deviceId), "no device ID for pending events");
-            dbResult.setSuccess(dataManager.confirmPendingEvents(deviceId));
+            dbResult.setSuccess(dataManager.confirmPendingEvents());
             return dbResult;
         }
         dbResult.setSuccess(false);

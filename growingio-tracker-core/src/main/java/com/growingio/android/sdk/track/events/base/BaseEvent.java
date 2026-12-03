@@ -362,10 +362,11 @@ public abstract class BaseEvent extends GEvent {
 
             platformVersion = deviceInfo.getPlatformVersion();
             platform = deviceInfo.getPlatform();
-            // 构建时记录 deviceId 和待确认标志，入库时再为迟到的待确认事件补上本次 ID。
+            // 在动态通用属性回调之后、同一把锁内原子读取设备 ID 与待确认标志
             ForceLoginProvider forceLoginProvider = context.getProvider(ForceLoginProvider.class);
-            forceLoginPending = forceLoginProvider.isPending();
-            deviceId = forceLoginPending ? deviceInfo.getDeviceId() : forceLoginProvider.getDeviceId(deviceInfo.getDeviceId());
+            String confirmedDeviceId = forceLoginProvider.eventConfirmedDeviceId();
+            forceLoginPending = confirmedDeviceId == null;
+            deviceId = forceLoginPending ? deviceInfo.getDeviceId() : confirmedDeviceId;
             screenHeight = getFieldDefault(BaseField.SCREEN_HEIGHT) ? deviceInfo.getScreenHeight() : 0;
             screenWidth = getFieldDefault(BaseField.SCREEN_WIDTH) ? deviceInfo.getScreenWidth() : 0;
             deviceBrand = getFieldDefault(BaseField.DEVICE_BRAND) ? deviceInfo.getDeviceBrand() : null;

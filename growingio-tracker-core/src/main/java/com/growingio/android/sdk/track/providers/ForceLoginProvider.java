@@ -19,6 +19,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.text.TextUtils;
 
+import androidx.annotation.Nullable;
+
 import com.growingio.android.sdk.TrackerContext;
 import com.growingio.android.sdk.track.log.Logger;
 import com.growingio.android.sdk.track.middleware.CdpConfig;
@@ -31,6 +33,7 @@ public class ForceLoginProvider implements TrackerLifecycleProvider {
 
     private final Object lock = new Object();
     private ConfigurationProvider configurationProvider;
+    private DeviceInfoProvider deviceInfoProvider;
     private SharedPreferences sharedPreferences;
     private String identifiedDeviceId = "";
     private boolean unlocked = false;
@@ -38,6 +41,7 @@ public class ForceLoginProvider implements TrackerLifecycleProvider {
     @Override
     public void setup(TrackerContext context) {
         configurationProvider = context.getConfigurationProvider();
+        deviceInfoProvider = context.getDeviceInfoProvider();
         if (configurationProvider.core().isForceLogin() && !isNewSaaS()) {
             Logger.w(TAG, "forceLogin is ignored, it only applies to NewSaaS");
         }
@@ -70,6 +74,10 @@ public class ForceLoginProvider implements TrackerLifecycleProvider {
         }
 
         String identified = truncateDeviceId(deviceId);
+        if (identified.isEmpty()) {
+            Logger.i(TAG, "Failed to identify, deviceId is empty after truncation");
+            return false;
+        }
         synchronized (lock) {
             if (unlocked) {
                 Logger.i(TAG, "Failed to identify, deviceId has already been set in this launch");
@@ -110,48 +118,42 @@ public class ForceLoginProvider implements TrackerLifecycleProvider {
     }
 
     /**
-     * 当前构建的事件是否等待首次有效 identify 确认 deviceId。
-     */
-    public boolean isPending() {
-        return !canSend();
-    }
-
-    /**
-     * Returns the visitor ID accepted in this launch, or null while no identity has been accepted.
-     */
-    public String getCurrentLaunchDeviceId() {
-        synchronized (lock) {
-            return unlocked ? identifiedDeviceId : null;
-        }
-    }
-
-    /**
      * 当前有效设备 ID：NewSaaS 下已持久化的访问用户 ID，否则为自动生成的设备 ID。
      */
-    public String getDeviceId(String generatedDeviceId) {
-        if (!isNewSaaS()) {
-            return generatedDeviceId;
+    public String currentDeviceId() {
+        if (isNewSaaS()) {
+            synchronized (lock) {
+                if (!TextUtils.isEmpty(identifiedDeviceId)) {
+                    return identifiedDeviceId;
+                }
+            }
         }
-        synchronized (lock) {
-            return TextUtils.isEmpty(identifiedDeviceId) ? generatedDeviceId : identifiedDeviceId;
-        }
+        return deviceInfoProvider.getDeviceId();
     }
 
     /**
-     * 允许直接上报时，用于替换遗留待确认事件 deviceId 的值。
+     * 原子读取当前已确认的有效设备 ID；若处于强制登录待确认状态则返回 null（事件使用自动生成设备 ID 并标记待确认）。
      */
-    public String getPendingReplacement(String generatedDeviceId) {
+    @Nullable
+    public String eventConfirmedDeviceId() {
         if (!isNewSaaS()) {
-            return "";
+            return deviceInfoProvider.getDeviceId();
         }
-        return getDeviceId(generatedDeviceId);
+        String persisted;
+        synchronized (lock) {
+            if (configurationProvider.core().isForceLogin() && !unlocked) {
+                return null;
+            }
+            persisted = identifiedDeviceId;
+        }
+        return TextUtils.isEmpty(persisted) ? deviceInfoProvider.getDeviceId() : persisted;
     }
 
     boolean isForceLoginEnabled() {
         return isNewSaaS() && configurationProvider.core().isForceLogin();
     }
 
-    private boolean isNewSaaS() {
+    boolean isNewSaaS() {
         return configurationProvider != null && configurationProvider.getConfiguration(CdpConfig.class) == null;
     }
 }

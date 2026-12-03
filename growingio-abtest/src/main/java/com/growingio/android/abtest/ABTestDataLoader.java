@@ -35,7 +35,6 @@ import com.growingio.android.sdk.track.middleware.http.EventUrl;
 import com.growingio.android.sdk.track.modelloader.LoadDataFetcher;
 import com.growingio.android.sdk.track.modelloader.ModelLoader;
 import com.growingio.android.sdk.track.modelloader.ModelLoaderFactory;
-import com.growingio.android.sdk.track.providers.DeviceInfoProvider;
 import com.growingio.android.sdk.track.providers.ForceLoginProvider;
 import com.growingio.android.sdk.track.providers.PersistentDataProvider;
 import com.growingio.android.sdk.track.providers.UserInfoProvider;
@@ -141,7 +140,6 @@ public class ABTestDataLoader implements ModelLoader<ABTest, ABExperiment> {
     public static class ABTestDataFetcher implements LoadDataFetcher<ABExperiment> {
 
         private final TrackerContext trackerContext;
-        private final DeviceInfoProvider deviceInfoProvider;
         private final ForceLoginProvider forceLoginProvider;
         private final PersistentDataProvider persistentDataProvider;
         private final UserInfoProvider userInfoProvider;
@@ -154,7 +152,6 @@ public class ABTestDataLoader implements ModelLoader<ABTest, ABExperiment> {
         @SuppressLint("WrongConstant")
         public ABTestDataFetcher(TrackerContext trackerContext, ABTest abTest, AtomicBoolean cacheCleaned) {
             this.trackerContext = trackerContext;
-            this.deviceInfoProvider = trackerContext.getDeviceInfoProvider();
             this.forceLoginProvider = trackerContext.getProvider(ForceLoginProvider.class);
             this.persistentDataProvider = trackerContext.getProvider(PersistentDataProvider.class);
             this.userInfoProvider = trackerContext.getUserInfoProvider();
@@ -187,7 +184,7 @@ public class ABTestDataLoader implements ModelLoader<ABTest, ABExperiment> {
                 return null;
             }
             // 强制登录开启且本次启动尚未 identify：访问用户 ID 未确认，不发请求、不读缓存，立即回调失败
-            if (forceLoginProvider.isPending()) {
+            if (!forceLoginProvider.canSend()) {
                 Logger.w(TAG, "Request ABTestExperiment skipped: force login is enabled and identify has not been called.");
                 abTestCallback.onABExperimentFailed(new IllegalStateException("force login is enabled and identify has not been called"));
                 return null;
@@ -196,7 +193,7 @@ public class ABTestDataLoader implements ModelLoader<ABTest, ABExperiment> {
                 cleanExpiredCache(sharedPreferences);
             }
             // 与事件上报一致：按当前有效设备 ID（NewSaaS 下已持久化的访问用户 ID，否则为自动生成的设备 ID）分流和缓存
-            String deviceId = forceLoginProvider.getDeviceId(deviceInfoProvider.getDeviceId());
+            String deviceId = forceLoginProvider.currentDeviceId();
             String layerId = abTest.getLayerId();
             int timeout = (int) abTestConfig.getAbTestTimeout();
             boolean requestImmediately = abTest.isRequestImmediately();

@@ -93,13 +93,13 @@ public class ForceLoginEventSenderTest {
         ProviderInfo providerInfo = new ProviderInfo();
         providerInfo.authority = application.getPackageName() + "." + EventDataContentProvider.CONTENT_PROVIDER_NAME;
         contentProvider = controller.create(providerInfo).get();
-        startTracker();
+        startTracker(true);
         eventSenderProvider.removeAllEvents();
     }
 
-    private void startTracker() {
+    private void startTracker(boolean forceLogin) {
         CoreConfiguration configuration = new CoreConfiguration("ForceLoginEventSenderTest", "growingio://force-login");
-        configuration.setForceLogin(true);
+        configuration.setForceLogin(forceLogin);
         configuration.setDataUploadInterval(0);
         configuration.setDataCollectionEnabled(false);
         TrackerLifecycleProviderFactory.create().createConfigurationProviderWithConfig(configuration, new HashMap<>());
@@ -112,9 +112,13 @@ public class ForceLoginEventSenderTest {
     }
 
     private void restartTracker() {
+        restartTracker(true);
+    }
+
+    private void restartTracker(boolean forceLogin) {
         tracker.shutdown();
         contentProvider.dbHelper.close();
-        startTracker();
+        startTracker(forceLogin);
     }
 
     @After
@@ -227,6 +231,91 @@ public class ForceLoginEventSenderTest {
         Truth.assertThat(retried).containsExactly("legacy-protobuf", generatedDeviceId, "pending-protobuf", "visitor-protobuf",
                 "next-launch-protobuf", "visitor-B");
         Truth.assertThat(queryEvents(pending).getSum()).isEqualTo(0);
+    }
+
+    @Test
+    public void disabledForceLoginConfirmsJsonBeforeUpload() throws Exception {
+        assertDisabledForceLoginConfirmsBeforeUpload(new JsonDataLoader.Factory(), this::jsonDeviceIds);
+    }
+
+    @Test
+    public void disabledForceLoginConfirmsProtobufBeforeUpload() throws Exception {
+        assertDisabledForceLoginConfirmsBeforeUpload(new ProtobufDataLoader.Factory(), this::protobufDeviceIds);
+    }
+
+    private void assertDisabledForceLoginConfirmsBeforeUpload(ModelLoaderFactory<EventFormatData, EventByteArray> formatter,
+                                                              DeviceIdsDecoder decoder) throws Exception {
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, formatter);
+        String generated = tracker.getDeviceId();
+        eventSenderProvider.cacheEvent(legacyEvent("legacy"));
+        ForceLoginProvider originalIdentity = context.getProvider(ForceLoginProvider.class);
+        Truth.assertThat(originalIdentity.identify("visitor-A")).isTrue();
+
+        restartTracker();
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, formatter);
+        CustomEvent pending = customEvent("pending");
+        eventSenderProvider.cacheEvent(pending);
+        Truth.assertThat(pendingFlags()).containsExactly(0, 1).inOrder();
+
+        // 关闭 forceLogin 后即使离线也应立即确认遗留待确认事件，避免后续重启再开 forceLogin 时串号
+        ConnectivityManager manager = (ConnectivityManager) application.getSystemService(Context.CONNECTIVITY_SERVICE);
+        NetworkInfo network = manager.getActiveNetworkInfo();
+        ShadowConnectivityManager connectivity = Shadows.shadowOf(manager);
+        connectivity.setActiveNetworkInfo(null);
+        try {
+            restartTracker(false);
+            context.getRegistry().register(EventFormatData.class, EventByteArray.class, formatter);
+            eventSenderProvider.sendEvents(false);
+            Truth.assertThat(pendingFlags()).containsExactly(0, 0).inOrder();
+            Truth.assertThat(decoder.decode(queryEvents(pending).getData()))
+                    .containsExactly("legacy", generated, "pending", "visitor-A");
+        } finally {
+            connectivity.setActiveNetworkInfo(network);
+        }
+        List<byte[]> requests = new ArrayList<>();
+        eventSenderProvider.setEventNetSender((events, mediaType) -> {
+            requests.add(events);
+            return new SendResponse(503, 1000L);
+        });
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(requests).hasSize(1);
+        Truth.assertThat(decoder.decode(requests.get(0))).containsExactly("legacy", generated, "pending", "visitor-A");
+
+        restartTracker();
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, formatter);
+        ForceLoginProvider restartedIdentity = context.getProvider(ForceLoginProvider.class);
+        Truth.assertThat(restartedIdentity.identify("visitor-B")).isTrue();
+        eventSenderProvider.setEventNetSender((events, mediaType) -> {
+            requests.add(events);
+            return new SendResponse(204, 1000L);
+        });
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(requests).hasSize(2);
+        Truth.assertThat(decoder.decode(requests.get(1))).containsExactly("legacy", generated, "pending", "visitor-A");
+        Truth.assertThat(pendingFlags()).isEmpty();
+    }
+
+    @Test
+    public void sendEventsWhileCollectionDisabledDoesNotGenerateDeviceId() {
+        tracker.shutdown();
+        contentProvider.dbHelper.close();
+        application.getSharedPreferences("growing_profile", Context.MODE_PRIVATE).edit().clear().commit();
+
+        CoreConfiguration configuration = new CoreConfiguration("ForceLoginEventSenderTest", "growingio://force-login");
+        configuration.setForceLogin(false);
+        configuration.setAndroidIdEnabled(true);
+        configuration.setDataUploadInterval(0);
+        configuration.setDataCollectionEnabled(false);
+        TrackerLifecycleProviderFactory.create().createConfigurationProviderWithConfig(configuration, new HashMap<>());
+        tracker = new Tracker(application);
+        context = tracker.getContext();
+        context.getRegistry().register(EventDatabase.class, EventDbResult.class, new DatabaseDataLoader.Factory(context));
+        eventSenderProvider = context.getProvider(EventSenderProvider.class);
+
+        eventSenderProvider.sendEvents(false);
+
+        PersistentDataProvider persistentDataProvider = context.getProvider(PersistentDataProvider.class);
+        Truth.assertThat(persistentDataProvider.getDeviceId()).isEmpty();
     }
 
     @Test

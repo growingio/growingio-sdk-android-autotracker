@@ -31,8 +31,8 @@ public class CoreConfiguration implements Configurable {
     private int mCellularDataLimit = 20;
     private int mDataUploadInterval = 15;
     private int mSessionInterval = 30;
-    private boolean mDataCollectionEnabled = true;
-    private boolean mForceLogin = false;
+    private volatile boolean mDataCollectionEnabled = true;
+    private volatile boolean mForceLogin = false;
 
     private boolean mCustomEventWithPath = false;
     private boolean mRequireAppProcessesEnabled = false;

@@ -16,6 +16,7 @@
 package com.growingio.android.database;
 
 import android.annotation.SuppressLint;
+import android.content.ContentProvider;
 import android.content.ContentProviderClient;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -135,7 +136,7 @@ public class EventDataManager {
         ForceLoginProvider forceLoginProvider = context.getProvider(ForceLoginProvider.class);
         String deviceId;
         synchronized (PENDING_INSERT_LOCK) {
-            deviceId = forceLoginProvider.getCurrentLaunchDeviceId();
+            deviceId = forceLoginProvider.eventConfirmedDeviceId();
             if (deviceId == null) {
                 return resolver.insert(uri, values);
             }
@@ -148,12 +149,58 @@ public class EventDataManager {
         return resolver.insert(uri, values);
     }
 
-    boolean confirmPendingEvents(String deviceId) {
-        ModelLoader<EventFormatData, EventByteArray> formatter = getEventFormatter();
+    boolean confirmPendingEvents() {
+        if (ignoreOperations) {
+            return false;
+        }
         // Wait for writes that started with the generated ID before taking the database snapshot.
         synchronized (PENDING_INSERT_LOCK) {
-            return updatePendingEvents(true, (db, update) -> confirmStoredEvents(db, update, formatter, deviceId));
+            ContentProviderClient client = context.getContentResolver().acquireContentProviderClient(eventsInfoAuthority);
+            try {
+                ContentProvider localProvider = client != null ? client.getLocalContentProvider() : null;
+                if (localProvider instanceof EventDataContentProvider) {
+                    return confirmPendingEvents(((EventDataContentProvider) localProvider).dbHelper);
+                }
+                try (EventDataSQLiteOpenHelper helper = new EventDataSQLiteOpenHelper(context)) {
+                    return confirmPendingEvents(helper);
+                }
+            } catch (SQLiteFullException e) {
+                onDiskFull(e);
+                return false;
+            } catch (RuntimeException e) {
+                Logger.e(TAG, e, "failed to confirm pending event device IDs");
+                return false;
+            } finally {
+                releaseClient(client);
+            }
         }
+    }
+
+    private boolean confirmPendingEvents(EventDataSQLiteOpenHelper helper) {
+        SQLiteDatabase db = helper.getWritableDatabase();
+        if (!helper.isForceLoginPendingColumnReady()) {
+            return true;
+        }
+        try (Cursor pending = db.rawQuery("SELECT 1 FROM " + TABLE_EVENTS
+                + " WHERE " + COLUMN_FORCE_LOGIN_PENDING + "=1 LIMIT 1", null)) {
+            if (!pending.moveToFirst()) {
+                return true;
+            }
+        }
+        ModelLoader<EventFormatData, EventByteArray> formatter = getEventFormatter();
+        if (formatter == null) {
+            throw new IllegalStateException("Missing event formatter for pending event device IDs");
+        }
+        ForceLoginProvider forceLoginProvider = context.getProvider(ForceLoginProvider.class);
+        String deviceId = forceLoginProvider.currentDeviceId();
+        db.beginTransaction();
+        try (SQLiteStatement update = db.compileStatement(CONFIRM_PENDING_EVENT)) {
+            confirmStoredEvents(db, update, formatter, deviceId);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        return true;
     }
 
     private void confirmStoredEvents(SQLiteDatabase db, SQLiteStatement update,
@@ -185,26 +232,6 @@ public class EventDataManager {
         }
     }
 
-    private boolean updatePendingEvents(boolean allowMissingColumn, PendingEventUpdate work) {
-        try (EventDataSQLiteOpenHelper helper = new EventDataSQLiteOpenHelper(context)) {
-            SQLiteDatabase db = helper.getWritableDatabase();
-            if (allowMissingColumn && !EventDataTable.hasForceLoginPendingColumn(db)) {
-                return true;
-            }
-            db.beginTransaction();
-            try (SQLiteStatement update = db.compileStatement(CONFIRM_PENDING_EVENT)) {
-                work.run(db, update);
-                db.setTransactionSuccessful();
-            } finally {
-                db.endTransaction();
-            }
-            return true;
-        } catch (RuntimeException e) {
-            Logger.e(TAG, e, "failed to confirm pending event device IDs");
-            return false;
-        }
-    }
-
     private static byte[] replaceStoredDeviceId(ModelLoader<EventFormatData, EventByteArray> formatter,
                                                 byte[] data, String deviceId) {
         if (formatter == null) {
@@ -213,34 +240,18 @@ public class EventDataManager {
         return formatter.buildLoadData(EventFormatData.replaceDeviceId(data, deviceId)).fetcher.executeData().getBodyData();
     }
 
-    private byte[] confirmPendingRow(SQLiteStatement update, ModelLoader<EventFormatData, EventByteArray> formatter,
-                                     long rowId, byte[] data, String deviceId) {
+    private void confirmPendingRow(SQLiteStatement update, ModelLoader<EventFormatData, EventByteArray> formatter,
+                                   long rowId, byte[] data, String deviceId) {
         byte[] updated = replaceStoredDeviceId(formatter, data, deviceId);
         if (updated == null) {
             // The normal formatter handles a malformed record when assembling the batch.
-            return data;
+            return;
         }
         update.bindBlob(1, updated);
         update.bindLong(2, rowId);
         if (update.executeUpdateDelete() != 1) {
             throw new SQLException("Pending event changed before its device ID was saved");
         }
-        return updated;
-    }
-
-    private interface PendingEventUpdate {
-        void run(SQLiteDatabase db, SQLiteStatement update);
-    }
-
-    private boolean confirmPendingBatch(String deviceId, LongSparseArray<Integer> pendingRows, List<byte[]> events) {
-        ModelLoader<EventFormatData, EventByteArray> formatter = getEventFormatter();
-        return updatePendingEvents(false, (db, update) -> {
-            for (int i = 0; i < pendingRows.size(); i++) {
-                int index = pendingRows.valueAt(i);
-                byte[] updated = confirmPendingRow(update, formatter, pendingRows.keyAt(i), events.get(index), deviceId);
-                events.set(index, updated);
-            }
-        });
     }
 
     int removeOverdueEvents(int day) {
@@ -266,29 +277,17 @@ public class EventDataManager {
     }
 
     void queryEvents(int policy, int limit, EventDbResult dbResult) {
-        queryEvents(policy, limit, "", null, dbResult);
-    }
-
-    /**
-     * @param pendingDeviceIdReplacement 允许直接上报时供兼容组包使用的 deviceId
-     * @param confirmedDeviceId 本次启动确认的 deviceId，用于将晚到的待确认事件写回后再组包
-     */
-    void queryEvents(int policy, int limit, String pendingDeviceIdReplacement, String confirmedDeviceId, EventDbResult dbResult) {
         // query 判断磁盘空间是否已满，避免ignoreOperations的情况下，重复发送同一事件
         if (ignoreOperations) {
             dbResult.setSuccess(false);
             return;
         }
         List<byte[]> queryList = new ArrayList<>();
-        List<Boolean> pendingList = new ArrayList<>();
-        LongSparseArray<Integer> pendingRows = confirmedDeviceId == null ? null : new LongSparseArray<>();
         ContentProviderClient client = context.getContentResolver().acquireContentProviderClient(eventsInfoAuthority);
         try {
             int count = 0;
             int dataSize = 0;
             try (Cursor cursor = queryEvents(client, policy, limit)) {
-                // 旧库缺列时按普通事件读取。
-                int pendingIndex = cursor.getColumnIndex(COLUMN_FORCE_LOGIN_PENDING);
                 while (cursor.moveToNext()) {
                     count++;
                     String eventType = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_EVENT_TYPE));
@@ -300,12 +299,7 @@ public class EventDataManager {
                         if (!queryList.isEmpty() && dataSize > EVENT_DATA_MAX_SIZE) {
                             break;
                         }
-                        boolean isPending = pendingIndex >= 0 && cursor.getInt(pendingIndex) == 1;
-                        if (isPending && pendingRows != null) {
-                            pendingRows.append(rowId, queryList.size());
-                        }
                         queryList.add(data);
-                        pendingList.add(isPending);
                         dbResult.setLastId(rowId);
                     } else {
                         Logger.e(TAG, "event data is too large or null, delete it.");
@@ -313,12 +307,7 @@ public class EventDataManager {
                     }
                 }
             }
-            // A different process can insert pending events into the shared database after identify.
-            if (pendingRows != null && pendingRows.size() > 0 && !confirmPendingBatch(confirmedDeviceId, pendingRows, queryList)) {
-                dbResult.setSuccess(false);
-                return;
-            }
-            EventByteArray result = formatData(EventFormatData.merge(queryList, pendingList, pendingDeviceIdReplacement));
+            EventByteArray result = formatData(EventFormatData.merge(queryList));
             if (result != null && result.getBodyData() != null) {
                 dbResult.setSum(count);
                 dbResult.setSuccess(true);
@@ -332,12 +321,16 @@ public class EventDataManager {
             dbResult.setSuccess(false);
             Logger.e(TAG, t, t.getMessage());
         } finally {
-            if (client != null) {
-                try {
-                    client.release();
-                } catch (java.lang.NullPointerException e) {
-                    // does nothing, Binder connection already null
-                }
+            releaseClient(client);
+        }
+    }
+
+    private static void releaseClient(ContentProviderClient client) {
+        if (client != null) {
+            try {
+                client.release();
+            } catch (NullPointerException ignored) {
+                // Binder connection already null
             }
         }
     }

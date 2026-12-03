@@ -76,13 +76,9 @@ public class ProtobufDataFetcher implements FormatDataFetcher<EventByteArray> {
             return new byte[]{};
         }
         EventV3Protocol.EventV3List.Builder listBuilder = EventV3Protocol.EventV3List.newBuilder();
-        for (int i = 0; i < events.size(); i++) {
-            EventV3Protocol.EventV3Dto event = EventProtocolTransfer.covertToProtobuf(events.get(i));
+        for (byte[] data : events) {
+            EventV3Protocol.EventV3Dto event = EventProtocolTransfer.covertToProtobuf(data);
             if (event != null) {
-                // 关闭强制登录后，遗留的待确认事件仍可在发送副本中替换 deviceId。
-                if (eventData.isForceLoginPending(i)) {
-                    event = event.toBuilder().setDeviceId(eventData.getPendingDeviceIdReplacement()).build();
-                }
                 listBuilder.addValues(event);
             }
         }
