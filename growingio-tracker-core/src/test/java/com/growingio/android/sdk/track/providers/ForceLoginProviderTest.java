@@ -67,7 +67,7 @@ public class ForceLoginProviderTest {
         String generatedDeviceId = context.getDeviceInfoProvider().getDeviceId();
 
         Truth.assertThat(provider.canSend()).isFalse();
-        Truth.assertThat(provider.isPending()).isTrue();
+        Truth.assertThat(provider.eventConfirmedDeviceId()).isNull();
         Truth.assertThat(provider.identify(null)).isFalse();
         Truth.assertThat(provider.identify("")).isFalse();
         Truth.assertThat(provider.canSend()).isFalse();
@@ -79,8 +79,8 @@ public class ForceLoginProviderTest {
         // 与 Web SDK 一致：不去除首尾空白
         Truth.assertThat(provider.identify("  visitor-001  ")).isTrue();
         Truth.assertThat(provider.canSend()).isTrue();
-        Truth.assertThat(provider.isPending()).isFalse();
-        Truth.assertThat(provider.getDeviceId("generated")).isEqualTo("  visitor-001  ");
+        Truth.assertThat(provider.currentDeviceId()).isEqualTo("  visitor-001  ");
+        Truth.assertThat(provider.eventConfirmedDeviceId()).isEqualTo("  visitor-001  ");
         Truth.assertThat(tracker.getDeviceId()).isEqualTo("  visitor-001  ");
         CustomEvent unlockedEvent = buildEvent(context, "unlocked");
         Truth.assertThat(unlockedEvent.getDeviceId()).isEqualTo("  visitor-001  ");
@@ -91,11 +91,11 @@ public class ForceLoginProviderTest {
         // 下次启动：重新锁定；getDeviceId 返回已持久化的访问用户 ID，但新事件写自动生成的设备 ID
         provider.setup(context);
         Truth.assertThat(provider.canSend()).isFalse();
+        Truth.assertThat(provider.eventConfirmedDeviceId()).isNull();
         Truth.assertThat(tracker.getDeviceId()).isEqualTo("  visitor-001  ");
         CustomEvent relockedEvent = buildEvent(context, "relocked");
         Truth.assertThat(relockedEvent.getDeviceId()).isEqualTo(generatedDeviceId);
         Truth.assertThat(relockedEvent.isForceLoginPending()).isTrue();
-        Truth.assertThat(provider.getPendingReplacement(generatedDeviceId)).isEqualTo("  visitor-001  ");
 
         // 关闭 forceLogin：不阻塞，事件沿用已持久化的访问用户 ID
         context.getConfigurationProvider().core().setForceLogin(false);
@@ -132,9 +132,8 @@ public class ForceLoginProviderTest {
 
         Truth.assertThat(provider.canSend()).isTrue();
         Truth.assertThat(provider.identify("visitor-001")).isFalse();
-        Truth.assertThat(provider.isPending()).isFalse();
-        Truth.assertThat(provider.getPendingReplacement(generatedDeviceId)).isEmpty();
-        Truth.assertThat(provider.getDeviceId(generatedDeviceId)).isEqualTo(generatedDeviceId);
+        Truth.assertThat(provider.eventConfirmedDeviceId()).isEqualTo(generatedDeviceId);
+        Truth.assertThat(provider.currentDeviceId()).isEqualTo(generatedDeviceId);
         Truth.assertThat(tracker.getDeviceId()).isNotEqualTo("visitor-001");
 
         CustomEvent cdpEvent = buildEvent(context, "cdp");

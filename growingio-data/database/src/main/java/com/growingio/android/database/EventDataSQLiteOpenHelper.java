@@ -28,6 +28,8 @@ public class EventDataSQLiteOpenHelper extends SQLiteOpenHelper {
     private static final int DATABASE_VERSION = 1;
     private static final String DATABASE_NAME = "growingio.db";
 
+    private volatile boolean forceLoginPendingColumnReady;
+
 
     EventDataSQLiteOpenHelper(Context context, String databaseName) {
         super(context, databaseName, null, DATABASE_VERSION);
@@ -40,19 +42,27 @@ public class EventDataSQLiteOpenHelper extends SQLiteOpenHelper {
     @Override
     public void onCreate(SQLiteDatabase db) {
         db.execSQL(EventDataTable.CREATE_TABLE_EVENTS);
+        forceLoginPendingColumnReady = true;
     }
 
     @Override
     public void onOpen(SQLiteDatabase db) {
         super.onOpen(db);
         if (db.isReadOnly()) {
+            forceLoginPendingColumnReady = EventDataTable.hasForceLoginPendingColumn(db);
             return;
         }
         try {
             EventDataTable.ensureForceLoginPendingColumn(db);
+            forceLoginPendingColumnReady = true;
         } catch (Exception e) {
             Logger.e(TAG, e, "failed to add force login pending column");
+            forceLoginPendingColumnReady = EventDataTable.hasForceLoginPendingColumn(db);
         }
+    }
+
+    boolean isForceLoginPendingColumnReady() {
+        return forceLoginPendingColumnReady;
     }
 
     @Override

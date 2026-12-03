@@ -281,9 +281,8 @@ public class Tracker {
 
     public String getDeviceId() {
         if (!isInited) return "UNKNOWN";
-        String generatedDeviceId = trackerContext.getDeviceInfoProvider().getDeviceId();
         ForceLoginProvider forceLoginProvider = trackerContext.getProvider(ForceLoginProvider.class);
-        return forceLoginProvider.getDeviceId(generatedDeviceId);
+        return forceLoginProvider.currentDeviceId();
     }
 
     public void setDataCollectionEnabled(boolean enabled) {
