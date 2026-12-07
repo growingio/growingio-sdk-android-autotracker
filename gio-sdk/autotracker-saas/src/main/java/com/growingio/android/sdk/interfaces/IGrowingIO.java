@@ -292,8 +292,5 @@ public interface IGrowingIO {
     void bridgeForWebView(WebView webView);
 
     @Deprecated
-    void bridgeForX5WebView(com.tencent.smtt.sdk.WebView x5WebView);
-
-    @Deprecated
     void bridgeForUcWebView(com.uc.webview.export.WebView ucWebView);
 }

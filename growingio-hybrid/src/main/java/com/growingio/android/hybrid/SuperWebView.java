@@ -72,10 +72,6 @@ abstract class SuperWebView<T extends View> {
         return new SystemWebView(webView);
     }
 
-    public static SuperWebView<com.tencent.smtt.sdk.WebView> makeX5(com.tencent.smtt.sdk.WebView webView) {
-        return new X5WebView(webView);
-    }
-
     public static SuperWebView<com.uc.webview.export.WebView> makeUC(com.uc.webview.export.WebView webView) {
         return new UCWebView(webView);
     }
@@ -169,49 +165,6 @@ abstract class SuperWebView<T extends View> {
                     existChromeClient == null ? new WebChromeClient() : existChromeClient,
                     bridgeConfiguration);
             setWebChromeClientAvoidThreadCheck(webView, delegateClient);
-        }
-    }
-
-    private static final class X5WebView extends SuperWebView<com.tencent.smtt.sdk.WebView> {
-
-        protected X5WebView(com.tencent.smtt.sdk.WebView realWebView) {
-            super(realWebView);
-        }
-
-        @Override
-        public void setJavaScriptEnabled(boolean flag) {
-            getRealWebView().getSettings().setJavaScriptEnabled(flag);
-        }
-
-        @Override
-        public void addJavascriptInterface(Object obj, String interfaceName) {
-            getRealWebView().addJavascriptInterface(obj, interfaceName);
-        }
-
-        @Override
-        public void evaluateJavascript(String script, final ValueCallback<String> resultCallback) {
-            getRealWebView().evaluateJavascript(script, new com.tencent.smtt.sdk.ValueCallback<String>() {
-                @Override
-                public void onReceiveValue(String s) {
-                    if (resultCallback != null) {
-                        resultCallback.onReceiveValue(s);
-                    }
-                }
-            });
-        }
-
-        @Override
-        public void wrapperWebChromeClient(WebViewJavascriptBridgeConfiguration bridgeConfiguration) {
-            com.tencent.smtt.sdk.WebView webView = getRealWebView();
-            com.tencent.smtt.sdk.WebChromeClient existChromeClient = webView.getWebChromeClient();
-            if (existChromeClient instanceof WebChromeClientX5Delegate) {
-                Logger.d("X5WebView", "setWebChromeClient: existChromeClient is WebChromeClientX5Delegate");
-                return;
-            }
-            WebChromeClientX5Delegate delegateClient = new WebChromeClientX5Delegate(
-                    existChromeClient == null ? new com.tencent.smtt.sdk.WebChromeClient() : existChromeClient,
-                    bridgeConfiguration);
-            webView.setWebChromeClient(delegateClient);
         }
     }
 

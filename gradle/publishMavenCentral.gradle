@@ -23,10 +23,18 @@ def getSelectVersion(){
     return version
 }
 
+// Local publishing does not need signatures; requiring a signatory would make
+// `publishAllToMavenLocal.sh` fail on machines without PGP keys configured.
+def isPublishingToMavenLocal = gradle.startParameter.taskNames.any {
+    it.toLowerCase().contains("mavenlocal")
+}
+
 mavenPublishing {
     version = getSelectVersion()
     publishToMavenCentral(true)
-    signAllPublications()
+    if (!isPublishingToMavenLocal) {
+        signAllPublications()
+    }
 
     pom {
         it.withXml {

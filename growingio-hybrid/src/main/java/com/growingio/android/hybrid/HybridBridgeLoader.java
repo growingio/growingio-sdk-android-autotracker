@@ -72,8 +72,6 @@ public class HybridBridgeLoader implements ModelLoader<HybridBridge, Boolean> {
         public Boolean executeData() {
             if (bridge.getView() instanceof WebView) {
                 hybridBridgeProvider.bridgeForWebView(SuperWebView.make((WebView) bridge.getView()));
-            } else if (ClassExistHelper.instanceOfX5WebView(bridge.getView())) {
-                hybridBridgeProvider.bridgeForWebView(SuperWebView.makeX5((com.tencent.smtt.sdk.WebView) bridge.getView()));
             } else if (ClassExistHelper.instanceOfUcWebView(bridge.getView())) {
                 hybridBridgeProvider.bridgeForWebView(SuperWebView.makeUC((com.uc.webview.export.WebView) bridge.getView()));
             } else {
