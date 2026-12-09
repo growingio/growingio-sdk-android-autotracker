@@ -47,6 +47,7 @@ import com.growingio.android.sdk.track.middleware.EventDbResult;
 import com.growingio.android.sdk.track.middleware.SendResponse;
 import com.growingio.android.sdk.track.middleware.format.EventByteArray;
 import com.growingio.android.sdk.track.middleware.format.EventFormatData;
+import com.growingio.android.sdk.track.modelloader.DataFetcher;
 import com.growingio.android.sdk.track.modelloader.ModelLoader;
 import com.growingio.android.sdk.track.modelloader.ModelLoaderFactory;
 
@@ -900,6 +901,90 @@ public class ForceLoginEventSenderTest {
         Truth.assertThat(pendingFlags()).containsExactly(1, 1).inOrder();
         Truth.assertThat(storedJsonDeviceIds())
                 .containsExactly("pending-first", generatedDeviceId, "pending-tail-other", generatedDeviceId);
+    }
+
+    @Test
+    public void disabledForceLoginSkipsAfterSuccessAndResetsOnModeChange() throws Exception {
+        ForceLoginProvider initialProvider = context.getProvider(ForceLoginProvider.class);
+        Truth.assertThat(initialProvider.identify("visitor-A")).isTrue();
+
+        restartTracker();
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, new JsonDataLoader.Factory());
+        eventSenderProvider.cacheEvent(customEvent("legacy-pending"));
+        Truth.assertThat(pendingFlags()).containsExactly(1);
+
+        restartTracker(false);
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, new JsonDataLoader.Factory());
+        ModelLoader<EventDatabase, EventDbResult> delegate =
+                context.getRegistry().getModelLoader(EventDatabase.class, EventDbResult.class);
+        final int[] confirmCalls = {0};
+        final boolean[] failConfirm = {true};
+        context.getRegistry().register(EventDatabase.class, EventDbResult.class, () -> model -> {
+            if (model.getDbOp() == EventDatabase.DATABASE_OP_CONFIRM_PENDING_EVENTS) {
+                confirmCalls[0]++;
+                if (failConfirm[0]) {
+                    return new ModelLoader.LoadData<>(new DataFetcher<EventDbResult>() {
+                        @Override
+                        public EventDbResult executeData() {
+                            return new EventDbResult(false);
+                        }
+
+                        @Override
+                        public Class<EventDbResult> getDataClass() {
+                            return EventDbResult.class;
+                        }
+                    });
+                }
+            }
+            return delegate.buildLoadData(model);
+        });
+
+        List<byte[]> requests = new ArrayList<>();
+        eventSenderProvider.setEventNetSender((events, mediaType) -> {
+            requests.add(events);
+            return new SendResponse(204, 1000L);
+        });
+
+        // 1. 首次确认失败：不置跳过标志位，进入 backoff，且不发出未确认数据
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(confirmCalls[0]).isEqualTo(1);
+        Truth.assertThat(requests).isEmpty();
+        Truth.assertThat(pendingFlags()).containsExactly(1);
+        Object sendHandler = ReflectionHelpers.getField(eventSenderProvider, "sendHandler");
+        Truth.assertThat((Boolean) ReflectionHelpers.callInstanceMethod(sendHandler, "isNotBackoffState")).isFalse();
+
+        // 2. 重试确认成功：同一次 sendEvents 多策略查询及后续发送均跳过重复确认
+        failConfirm[0] = false;
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(confirmCalls[0]).isEqualTo(2);
+        Truth.assertThat(requests).hasSize(1);
+        Truth.assertThat(jsonDeviceIds(requests.get(0))).containsExactly("legacy-pending", "visitor-A");
+
+        eventSenderProvider.cacheEvent(customEvent("steady-disabled"));
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(confirmCalls[0]).isEqualTo(2);
+        Truth.assertThat(requests).hasSize(2);
+        Truth.assertThat(jsonDeviceIds(requests.get(1))).containsExactly("steady-disabled", "visitor-A");
+
+        // 3. 运行期切换过 forceLogin（即使开启期间未触发 sendEvents）：切回 false 后不能复用旧跳过状态
+        CoreConfiguration core = context.getConfigurationProvider().core();
+        core.setForceLogin(true);
+        CustomEvent createdWhileEnabled = customEvent("created-while-enabled");
+        Truth.assertThat(createdWhileEnabled.isForceLoginPending()).isTrue();
+        eventSenderProvider.cacheEvent(createdWhileEnabled);
+        Truth.assertThat(pendingFlags()).containsExactly(1);
+        core.setForceLogin(false);
+
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(confirmCalls[0]).isEqualTo(3);
+        Truth.assertThat(requests).hasSize(3);
+        Truth.assertThat(jsonDeviceIds(requests.get(2))).containsExactly("created-while-enabled", "visitor-A");
+
+        eventSenderProvider.cacheEvent(customEvent("after-mode-reset"));
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(confirmCalls[0]).isEqualTo(3);
+        Truth.assertThat(requests).hasSize(4);
+        Truth.assertThat(jsonDeviceIds(requests.get(3))).containsExactly("after-mode-reset", "visitor-A");
     }
 
     private CountDownLatch afterIdentifyWork() {

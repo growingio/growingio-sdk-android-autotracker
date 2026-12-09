@@ -100,6 +100,10 @@ public class TrackerContext extends ContextWrapper {
         return getProvider(EventBuilderProvider.class);
     }
 
+    public long getForceLoginGeneration() {
+        return getConfigurationProvider().core().getForceLoginGeneration();
+    }
+
     private final TrackerRegistry registry;
 
     public TrackerRegistry getRegistry() {

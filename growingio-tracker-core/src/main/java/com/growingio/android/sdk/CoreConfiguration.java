@@ -21,6 +21,7 @@ import com.growingio.android.sdk.track.events.EventFilterInterceptor;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class CoreConfiguration implements Configurable {
     private String mProjectId;
@@ -33,6 +34,7 @@ public class CoreConfiguration implements Configurable {
     private int mSessionInterval = 30;
     private volatile boolean mDataCollectionEnabled = true;
     private volatile boolean mForceLogin = false;
+    private final AtomicLong mForceLoginGeneration = new AtomicLong(0);
 
     private boolean mCustomEventWithPath = false;
     private boolean mCustomEventWithReferralPath = false;
@@ -80,8 +82,15 @@ public class CoreConfiguration implements Configurable {
     }
 
     public CoreConfiguration setForceLogin(boolean forceLogin) {
-        mForceLogin = forceLogin;
+        if (mForceLogin != forceLogin) {
+            mForceLogin = forceLogin;
+            mForceLoginGeneration.incrementAndGet();
+        }
         return this;
+    }
+
+    long getForceLoginGeneration() {
+        return mForceLoginGeneration.get();
     }
 
     public String getUrlScheme() {

@@ -30,6 +30,7 @@ import android.os.Message;
 
 import androidx.annotation.NonNull;
 
+import com.growingio.android.sdk.CoreConfiguration;
 import com.growingio.android.sdk.TrackerContext;
 import com.growingio.android.sdk.track.ipc.ProcessLock;
 import com.growingio.android.sdk.track.log.Logger;
@@ -56,12 +57,14 @@ public class EventSenderProvider implements TrackerLifecycleProvider {
     private IEventNetSender eventNetSender;
     private ProcessLock processLock;
     private SharedPreferences sharedPreferences;
+    private long confirmedDisabledForceLoginGeneration = -1L;
 
     @Override
     @SuppressWarnings("WrongConstant")
     public void setup(TrackerContext context) {
         configurationProvider = context.getConfigurationProvider();
         forceLoginProvider = context.getProvider(ForceLoginProvider.class);
+        confirmedDisabledForceLoginGeneration = -1L;
         long dataUploadInterval = configurationProvider.core().isDebugEnabled() ? 0L : configurationProvider.core().getDataUploadInterval();
 
         sharedPreferences = context.getSharedPreferences("growing3_sender", Context.MODE_PRIVATE);
@@ -87,6 +90,7 @@ public class EventSenderProvider implements TrackerLifecycleProvider {
 
     @Override
     public void shutdown() {
+        confirmedDisabledForceLoginGeneration = -1L;
         processLock.release();
         sendHandler.removeCallbacksAndMessages(null);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2) {
@@ -217,7 +221,7 @@ public class EventSenderProvider implements TrackerLifecycleProvider {
             }
             return;
         }
-        if (forceLoginProvider.isNewSaaS() && !confirmPendingEvents()) {
+        if (forceLoginProvider.isNewSaaS() && !confirmPendingEventsIfNeeded()) {
             return;
         }
 
@@ -251,7 +255,7 @@ public class EventSenderProvider implements TrackerLifecycleProvider {
                     Logger.w(TAG, "Today's mobile data is exhausted");
                     break;
                 }
-                if (needConfirmBeforeQuery && forceLoginProvider.isNewSaaS() && !confirmPendingEvents()) {
+                if (needConfirmBeforeQuery && forceLoginProvider.isNewSaaS() && !confirmPendingEventsIfNeeded()) {
                     return;
                 }
                 needConfirmBeforeQuery = true;
@@ -294,6 +298,30 @@ public class EventSenderProvider implements TrackerLifecycleProvider {
                 }
             } while (succeeded);
         }
+    }
+
+    /**
+     * Assumes all processes in the package share the same forceLogin configuration.
+     * When forceLogin is disabled, skip repeated confirmation checks after the initial confirmation succeeds
+     * unless forceLogin is changed at runtime.
+     */
+    private boolean confirmPendingEventsIfNeeded() {
+        CoreConfiguration core = configurationProvider.core();
+        if (core.isForceLogin()) {
+            confirmedDisabledForceLoginGeneration = -1L;
+            return confirmPendingEvents();
+        }
+        long generation = context.getForceLoginGeneration();
+        if (confirmedDisabledForceLoginGeneration == generation) {
+            return true;
+        }
+        if (!confirmPendingEvents()) {
+            return false;
+        }
+        if (!core.isForceLogin() && context.getForceLoginGeneration() == generation) {
+            confirmedDisabledForceLoginGeneration = generation;
+        }
+        return true;
     }
 
     private boolean confirmPendingEvents() {
