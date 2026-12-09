@@ -24,6 +24,7 @@ import android.content.UriMatcher;
 import android.database.Cursor;
 import android.database.SQLException;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteFullException;
 import android.net.Uri;
 import android.util.Log;
 
@@ -78,6 +79,8 @@ public class EventDataContentProvider extends ContentProvider {
                 }
                 throw new IllegalArgumentException("UnKnow Uri: " + uri.toString());
             }
+        } catch (SQLiteFullException e) {
+            throw e;
         } catch (SQLException e) {
             Log.e(TAG, "query error: " + e.getMessage());
             return null;
@@ -91,39 +94,56 @@ public class EventDataContentProvider extends ContentProvider {
 
     @Override
     public Uri insert(Uri uri, ContentValues values) {
-        SQLiteDatabase db = dbHelper.getWritableDatabase();
-        if (MATCHER.match(uri) == EVENT_DATA_CODE) {
-            long rowId = EventDataTable.insertEvent(db, values);
-            if (rowId == -1) {
-                return null;
+        try {
+            SQLiteDatabase db = dbHelper.getWritableDatabase();
+            if (MATCHER.match(uri) == EVENT_DATA_CODE) {
+                long rowId = EventDataTable.insertEvent(db, values);
+                if (rowId == -1) {
+                    return null;
+                }
+                Uri insertUri = ContentUris.withAppendedId(uri, rowId);
+                this.getContext().getContentResolver().notifyChange(uri, null);
+                return insertUri;
             }
-            Uri insertUri = ContentUris.withAppendedId(uri, rowId);
-            this.getContext().getContentResolver().notifyChange(uri, null);
-            return insertUri;
+            throw new IllegalArgumentException("UnKnow Uri:" + uri.toString());
+        } catch (SQLiteFullException e) {
+            throw e;
+        } catch (SQLException e) {
+            Log.e(TAG, "insert error: " + e.getMessage());
+            return null;
         }
-        throw new IllegalArgumentException("UnKnow Uri:" + uri.toString());
     }
 
     @Override
     public int delete(Uri uri, String selection, String[] selectionArgs) {
-        SQLiteDatabase db = dbHelper.getWritableDatabase();
-        int count;
-        if (MATCHER.match(uri) == EVENT_DATA_CODE) {
-            count = db.delete(TABLE_EVENTS, selection, selectionArgs);
-            return count;
+        try {
+            SQLiteDatabase db = dbHelper.getWritableDatabase();
+            if (MATCHER.match(uri) == EVENT_DATA_CODE) {
+                return db.delete(TABLE_EVENTS, selection, selectionArgs);
+            }
+            throw new IllegalArgumentException("UnKnow Uri:" + uri.toString());
+        } catch (SQLiteFullException e) {
+            throw e;
+        } catch (SQLException e) {
+            Log.e(TAG, "delete error: " + e.getMessage());
+            return -1;
         }
-        throw new IllegalArgumentException("UnKnow Uri:" + uri.toString());
     }
 
     @Override
     public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
-        SQLiteDatabase db = dbHelper.getWritableDatabase();
-        int count;
-        if (MATCHER.match(uri) == EVENT_DATA_CODE) {
-            count = db.update(TABLE_EVENTS, values, selection, selectionArgs);
-            return count;
+        try {
+            SQLiteDatabase db = dbHelper.getWritableDatabase();
+            if (MATCHER.match(uri) == EVENT_DATA_CODE) {
+                return db.update(TABLE_EVENTS, values, selection, selectionArgs);
+            }
+            throw new IllegalArgumentException("UnKnow Uri:" + uri.toString());
+        } catch (SQLiteFullException e) {
+            throw e;
+        } catch (SQLException e) {
+            Log.e(TAG, "update error: " + e.getMessage());
+            return -1;
         }
-        throw new IllegalArgumentException("UnKnow Uri:" + uri.toString());
     }
 
     @Override

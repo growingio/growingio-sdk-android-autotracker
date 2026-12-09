@@ -17,6 +17,7 @@ package com.growingio.android.database;
 
 import android.content.Context;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteException;
 import android.database.sqlite.SQLiteOpenHelper;
 
 import com.growingio.android.sdk.track.log.Logger;
@@ -27,9 +28,6 @@ public class EventDataSQLiteOpenHelper extends SQLiteOpenHelper {
     // 保持为 1：onUpgrade 会删表重建，且老版本 SDK 无法打开更高版本的数据库；新增列在 onOpen 中补充
     private static final int DATABASE_VERSION = 1;
     private static final String DATABASE_NAME = "growingio.db";
-
-    private volatile boolean forceLoginPendingColumnReady;
-
 
     EventDataSQLiteOpenHelper(Context context, String databaseName) {
         super(context, databaseName, null, DATABASE_VERSION);
@@ -42,44 +40,21 @@ public class EventDataSQLiteOpenHelper extends SQLiteOpenHelper {
     @Override
     public void onCreate(SQLiteDatabase db) {
         db.execSQL(EventDataTable.CREATE_TABLE_EVENTS);
-        forceLoginPendingColumnReady = true;
         tryEnsureForceLoginPendingIndex(db);
     }
 
     @Override
     public void onOpen(SQLiteDatabase db) {
         super.onOpen(db);
-        if (!forceLoginPendingColumnReady) {
-            ensureForceLoginPendingColumnReady(db);
-        }
-    }
-
-    boolean ensureForceLoginPendingColumnReady() {
-        if (forceLoginPendingColumnReady) {
-            return true;
-        }
-        return ensureForceLoginPendingColumnReady(getWritableDatabase());
-    }
-
-    boolean ensureForceLoginPendingColumnReady(SQLiteDatabase db) {
-        if (forceLoginPendingColumnReady) {
-            return true;
-        }
         if (db.isReadOnly()) {
-            forceLoginPendingColumnReady = EventDataTable.hasForceLoginPendingColumn(db);
-            return forceLoginPendingColumnReady;
+            if (!EventDataTable.hasForceLoginPendingColumn(db)) {
+                throw new SQLiteException("force login pending column is missing on read-only database");
+            }
+            return;
         }
-        try {
-            ensureForceLoginPendingColumn(db);
-            forceLoginPendingColumnReady = EventDataTable.hasForceLoginPendingColumn(db);
-        } catch (Exception e) {
-            Logger.e(TAG, e, "failed to add force login pending column");
-            forceLoginPendingColumnReady = EventDataTable.hasForceLoginPendingColumn(db);
-        }
-        if (forceLoginPendingColumnReady) {
-            tryEnsureForceLoginPendingIndex(db);
-        }
-        return forceLoginPendingColumnReady;
+        // 不吞掉补列异常：补列失败时 SQLiteOpenHelper 不会缓存连接，下次任意读写（含未 identify 阶段写入）会重走 onOpen 自愈
+        ensureForceLoginPendingColumn(db);
+        tryEnsureForceLoginPendingIndex(db);
     }
 
     private void tryEnsureForceLoginPendingIndex(SQLiteDatabase db) {
@@ -96,16 +71,6 @@ public class EventDataSQLiteOpenHelper extends SQLiteOpenHelper {
 
     protected void ensureForceLoginPendingIndex(SQLiteDatabase db) {
         EventDataTable.ensureForceLoginPendingIndex(db);
-    }
-
-    boolean isForceLoginPendingColumnReady() {
-        return forceLoginPendingColumnReady;
-    }
-
-    @Override
-    public synchronized void close() {
-        super.close();
-        forceLoginPendingColumnReady = false;
     }
 
     @Override

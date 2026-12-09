@@ -180,10 +180,6 @@ public class EventDataManager {
     }
 
     private boolean confirmPendingEvents(EventDataSQLiteOpenHelper helper) {
-        if (!helper.ensureForceLoginPendingColumnReady()) {
-            Logger.e(TAG, "force login pending column is not ready, abort confirming pending events");
-            return false;
-        }
         SQLiteDatabase db = helper.getWritableDatabase();
         try (Cursor pending = db.rawQuery("SELECT 1 FROM " + TABLE_EVENTS
                 + " WHERE " + COLUMN_FORCE_LOGIN_PENDING + "=1 LIMIT 1", null)) {
@@ -286,16 +282,6 @@ public class EventDataManager {
         }
     }
 
-    private boolean ensureForceLoginPendingColumnReady(ContentProviderClient client) {
-        ContentProvider localProvider = client != null ? client.getLocalContentProvider() : null;
-        if (localProvider instanceof EventDataContentProvider) {
-            return ((EventDataContentProvider) localProvider).dbHelper.ensureForceLoginPendingColumnReady();
-        }
-        try (EventDataSQLiteOpenHelper helper = new EventDataSQLiteOpenHelper(context)) {
-            return helper.ensureForceLoginPendingColumnReady();
-        }
-    }
-
     void queryEvents(int policy, int limit, EventDbResult dbResult) {
         // query 判断磁盘空间是否已满，避免ignoreOperations的情况下，重复发送同一事件
         if (ignoreOperations) {
@@ -306,15 +292,14 @@ public class EventDataManager {
         List<byte[]> queryList = new ArrayList<>();
         ContentProviderClient client = context.getContentResolver().acquireContentProviderClient(eventsInfoAuthority);
         try {
-            if (!ensureForceLoginPendingColumnReady(client)) {
-                Logger.e(TAG, "force login pending column is not ready, abort querying events");
-                dbResult.setSum(0);
-                dbResult.setSuccess(false);
-                return;
-            }
             int count = 0;
             int dataSize = 0;
             try (Cursor cursor = queryEvents(client, policy, limit)) {
+                if (cursor == null) {
+                    dbResult.setSum(0);
+                    dbResult.setSuccess(false);
+                    return;
+                }
                 while (cursor.moveToNext()) {
                     count++;
                     String eventType = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_EVENT_TYPE));
@@ -372,38 +357,35 @@ public class EventDataManager {
         }
         ContentProviderClient client = context.getContentResolver().acquireContentProviderClient(eventsInfoAuthority);
         List<byte[]> queryList = new ArrayList<>();
-        try {
-            if (!ensureForceLoginPendingColumnReady(client)) {
-                Logger.e(TAG, "force login pending column is not ready, abort queryEventsAndDelete");
+        try (Cursor cursor = queryEvents(client, policy, limit)) {
+            if (cursor == null) {
                 dbResult.setSum(0);
                 dbResult.setSuccess(false);
                 return;
             }
-            try (Cursor cursor = queryEvents(client, policy, limit)) {
-                int count = 0;
-                double dataSize = 0;
-                while (cursor.moveToNext()) {
-                    count++;
-                    byte[] data = cursor.getBlob(cursor.getColumnIndexOrThrow(COLUMN_DATA));
-                    if (data != null && data.length <= MAX_STORED_EVENT_SIZE) {
-                        dataSize += data.length;
-                        if (!queryList.isEmpty() && dataSize > EVENT_DATA_MAX_SIZE) {
-                            break;
-                        }
-                        queryList.add(data);
-                        long lastId = cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_ID));
-                        dbResult.setLastId(lastId);
+            int count = 0;
+            double dataSize = 0;
+            while (cursor.moveToNext()) {
+                count++;
+                byte[] data = cursor.getBlob(cursor.getColumnIndexOrThrow(COLUMN_DATA));
+                if (data != null && data.length <= MAX_STORED_EVENT_SIZE) {
+                    dataSize += data.length;
+                    if (!queryList.isEmpty() && dataSize > EVENT_DATA_MAX_SIZE) {
+                        break;
                     }
-                    long delId = cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_ID));
-                    removeEventById(client, delId);
+                    queryList.add(data);
+                    long lastId = cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_ID));
+                    dbResult.setLastId(lastId);
                 }
-                EventByteArray result = formatData(EventFormatData.merge(queryList));
-                if (result != null && result.getBodyData() != null) {
-                    dbResult.setSum(count);
-                    dbResult.setSuccess(true);
-                    dbResult.setData(result.getBodyData());
-                    dbResult.setMediaType(result.getMediaType());
-                }
+                long delId = cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_ID));
+                removeEventById(client, delId);
+            }
+            EventByteArray result = formatData(EventFormatData.merge(queryList));
+            if (result != null && result.getBodyData() != null) {
+                dbResult.setSum(count);
+                dbResult.setSuccess(true);
+                dbResult.setData(result.getBodyData());
+                dbResult.setMediaType(result.getMediaType());
             }
         } catch (SQLiteFullException e) {
             dbResult.setSum(0);
@@ -426,31 +408,23 @@ public class EventDataManager {
             //does not need to be updated
             return 0;
         }
-        ContentProviderClient client = context.getContentResolver().acquireContentProviderClient(eventsInfoAuthority);
         try {
-            if (!ensureForceLoginPendingColumnReady(client)) {
-                Logger.e(TAG, "force login pending column is not ready, abort updating events");
-                return -1;
-            }
             ContentValues contentValues = new ContentValues();
             contentValues.put(COLUMN_EVENT_TYPE, UNDELIVERED_EVENT_TYPE);
             // make event not instant send policy
             contentValues.put(COLUMN_POLICY, GEvent.SEND_POLICY_MOBILE_DATA);
+            ContentResolver contentResolver = context.getContentResolver();
             Uri uri = getContentUri();
-            String where = COLUMN_ID + "<=? AND " + COLUMN_EVENT_TYPE + "=? AND " + CONFIRMED_EVENT_SELECTION;
-            String[] args = new String[]{String.valueOf(lastId), eventType};
-            if (client == null) {
-                return context.getContentResolver().update(uri, contentValues, where, args);
-            }
-            return client.update(uri, contentValues, where, args);
+            return contentResolver.update(uri,
+                    contentValues,
+                    COLUMN_ID + "<=? AND " + COLUMN_EVENT_TYPE + "=? AND " + CONFIRMED_EVENT_SELECTION,
+                    new String[]{String.valueOf(lastId), eventType});
         } catch (SQLiteFullException e) {
             onDiskFull(e);
             return -1;
         } catch (Exception e) {
             Logger.e(TAG, e, "updateEvents failed");
             return -1;
-        } finally {
-            releaseClient(client);
         }
     }
 
@@ -491,28 +465,19 @@ public class EventDataManager {
             return -1;
         }
 
-        ContentProviderClient client = context.getContentResolver().acquireContentProviderClient(eventsInfoAuthority);
         try {
-            if (!ensureForceLoginPendingColumnReady(client)) {
-                Logger.e(TAG, "force login pending column is not ready, abort removing events");
-                return -1;
-            }
+            ContentResolver contentResolver = context.getContentResolver();
             Uri uri = getContentUri();
-            String where = COLUMN_ID + "<=? AND " + COLUMN_EVENT_TYPE + "=? AND " + COLUMN_POLICY + "=? AND "
-                    + CONFIRMED_EVENT_SELECTION;
-            String[] args = new String[]{String.valueOf(lastId), eventType, String.valueOf(policy)};
-            if (client == null) {
-                return context.getContentResolver().delete(uri, where, args);
-            }
-            return client.delete(uri, where, args);
+            return contentResolver.delete(uri,
+                    COLUMN_ID + "<=? AND " + COLUMN_EVENT_TYPE + "=? AND " + COLUMN_POLICY + "=? AND "
+                            + CONFIRMED_EVENT_SELECTION,
+                    new String[]{String.valueOf(lastId), eventType, String.valueOf(policy)});
         } catch (SQLiteFullException e) {
             onDiskFull(e);
             return -1;
         } catch (Exception e) {
             Logger.e(TAG, e, "removeEvents failed");
             return -1;
-        } finally {
-            releaseClient(client);
         }
     }
 

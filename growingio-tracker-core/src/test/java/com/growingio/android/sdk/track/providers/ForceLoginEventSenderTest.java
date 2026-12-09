@@ -707,8 +707,9 @@ public class ForceLoginEventSenderTest {
         // 缺列时 pending 事件入库显式失败，不剥离标志降级成普通事件
         CustomEvent failedWhileMissing = customEvent("failed-while-missing");
         eventSenderProvider.cacheEvent(failedWhileMissing);
-        try (Cursor cursor = contentProvider.dbHelper.getReadableDatabase()
-                .rawQuery("SELECT COUNT(*) FROM " + EventDataTable.TABLE_EVENTS, null)) {
+        try (SQLiteDatabase rawDb = SQLiteDatabase.openDatabase(
+                application.getDatabasePath("growingio.db").getPath(), null, SQLiteDatabase.OPEN_READONLY);
+             Cursor cursor = rawDb.rawQuery("SELECT COUNT(*) FROM " + EventDataTable.TABLE_EVENTS, null)) {
             Truth.assertThat(cursor.moveToFirst()).isTrue();
             Truth.assertThat(cursor.getInt(0)).isEqualTo(1);
         }
@@ -727,27 +728,70 @@ public class ForceLoginEventSenderTest {
         Object sendHandler = ReflectionHelpers.getField(eventSenderProvider, "sendHandler");
         Truth.assertThat((Boolean) ReflectionHelpers.callInstanceMethod(sendHandler, "isNotBackoffState")).isFalse();
 
-        // 同一 SQLiteOpenHelper 显式重试补列自愈（不重走 onOpen）
+        // 故障解除后，同一 SQLiteOpenHelper 下次访问自动重走 onOpen 自愈补列
         failColumnMigration[0] = false;
         eventSenderProvider.sendEvents(false);
         Truth.assertThat(requests).hasSize(1);
         Truth.assertThat(jsonDeviceIds(requests.get(0))).containsExactly("legacy-before-migration", generatedDeviceId);
         Truth.assertThat((Boolean) ReflectionHelpers.callInstanceMethod(sendHandler, "isNotBackoffState")).isTrue();
+    }
 
-        // 自愈后新产生的待确认事件可正常写入、确认并发送
-        restartTracker();
+    @Test
+    public void preIdentifyWritesRecoverAutomaticallyAfterColumnMigrationFailure() throws Exception {
         context.getRegistry().register(EventFormatData.class, EventByteArray.class, new JsonDataLoader.Factory());
-        eventSenderProvider.cacheEvent(customEvent("pending-after-heal"));
+        String generatedDeviceId = context.getDeviceInfoProvider().getDeviceId();
+
+        contentProvider.dbHelper.close();
+        application.deleteDatabase("growingio.db");
+        SQLiteDatabase oldDb = application.openOrCreateDatabase("growingio.db", Context.MODE_PRIVATE, null);
+        oldDb.execSQL("CREATE TABLE IF NOT EXISTS " + EventDataTable.TABLE_EVENTS + "("
+                + "_id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + "_created INTEGER NOT NULL,"
+                + "_modified INTEGER NOT NULL,"
+                + "_data BLOB NOT NULL,"
+                + "_event_type TEXT NOT NULL,"
+                + "_policy INTEGER NOT NULL);");
+        oldDb.setVersion(1);
+        oldDb.close();
+
+        final boolean[] failColumnMigration = {true};
+        contentProvider.dbHelper = new EventDataSQLiteOpenHelper(application) {
+            @Override
+            protected void ensureForceLoginPendingColumn(SQLiteDatabase db) {
+                if (failColumnMigration[0]) {
+                    throw new SQLiteException("transient migration failure");
+                }
+                super.ensureForceLoginPendingColumn(db);
+            }
+        };
+
+        // 1. 首次打开旧库补列失败：待确认事件 fail-closed 拒绝写入，且连接不被缓存
+        eventSenderProvider.cacheEvent(customEvent("dropped-during-failure"));
+        try (SQLiteDatabase rawDb = SQLiteDatabase.openDatabase(
+                application.getDatabasePath("growingio.db").getPath(), null, SQLiteDatabase.OPEN_READONLY);
+             Cursor cursor = rawDb.rawQuery("SELECT COUNT(*) FROM " + EventDataTable.TABLE_EVENTS, null)) {
+            Truth.assertThat(cursor.moveToFirst()).isTrue();
+            Truth.assertThat(cursor.getInt(0)).isEqualTo(0);
+        }
+
+        // 2. 解除故障，保持当前进程且不调用 identify：新产生的待确认事件写入时自动触发 onOpen 补列并成功落库
+        failColumnMigration[0] = false;
+        eventSenderProvider.cacheEvent(customEvent("recovered-before-identify"));
         Truth.assertThat(pendingFlags()).containsExactly(1);
+        Truth.assertThat(storedJsonDeviceIds()).containsExactly("recovered-before-identify", generatedDeviceId);
+
+        // 3. 随后 identify 后可正常确认为 visitor-A 并上报
+        List<byte[]> requests = new ArrayList<>();
         eventSenderProvider.setEventNetSender((events, mediaType) -> {
             requests.add(events);
             return new SendResponse(204, 1000L);
         });
-        ForceLoginProvider restartedProvider = context.getProvider(ForceLoginProvider.class);
-        Truth.assertThat(restartedProvider.identify("visitor-B")).isTrue();
+        ForceLoginProvider forceLoginProvider = context.getProvider(ForceLoginProvider.class);
+        Truth.assertThat(forceLoginProvider.identify("visitor-A")).isTrue();
         eventSenderProvider.sendEvents(false);
-        Truth.assertThat(requests).hasSize(2);
-        Truth.assertThat(jsonDeviceIds(requests.get(1))).containsExactly("pending-after-heal", "visitor-B");
+        Truth.assertThat(requests).hasSize(1);
+        Truth.assertThat(jsonDeviceIds(requests.get(0))).containsExactly("recovered-before-identify", "visitor-A");
+        Truth.assertThat(pendingFlags()).isEmpty();
     }
 
     @Test
