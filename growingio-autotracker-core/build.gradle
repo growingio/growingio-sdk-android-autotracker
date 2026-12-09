@@ -66,7 +66,11 @@ dependencies {
 	testCompileOnly libs.support.fragment
 
 	debugApi project(':growingio-tracker-core')
-	releaseApi libs.growingio.tracker.core
+	if (rootProject.isJitPack) {
+		releaseApi project(':growingio-tracker-core')
+	} else {
+		releaseApi libs.growingio.tracker.core
+	}
 
 	implementation project(":growingio-annotation")
 	annotationProcessor project(":growingio-annotation:compiler")

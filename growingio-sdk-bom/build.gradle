@@ -25,6 +25,8 @@ javaPlatform {
 
 dependencies {
 	constraints {
+		def internalGroup = rootProject.isJitPack ? rootProject.jitPackGroup : "com.growingio.android"
+		def internalVersion = rootProject.isJitPack ? rootProject.jitPackVersion : libs.versions.growingio.get()
 
 		project.rootProject.subprojects.stream()
 				.filter {
@@ -37,13 +39,14 @@ dependencies {
 							it.name != "growingio-data" &&
 							it.name != "growingio-adapter" &&
 							it.name != "snappy" &&
-							it.name != "gmonitor"
+							it.name != "gmonitor" &&
+							it.name != "json-serializer"
 				}
 				.map {
 					it.name.replace("growingio-", "")
 				}
 				.forEach {
-					api "com.growingio.android:" + it + ":" + libs.versions.growingio.get()
+					api internalGroup + ":" + it + ":" + internalVersion
 				}
 
 		api "com.growingio.android:analytics-fa:4.0.0"

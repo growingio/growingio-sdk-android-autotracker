@@ -24,9 +24,13 @@ def getSelectVersion(){
 }
 
 mavenPublishing {
-    version = getSelectVersion()
-    publishToMavenCentral(true)
-    signAllPublications()
+    if (rootProject.isJitPack) {
+        coordinates(rootProject.jitPackGroup, POM_ARTIFACT_ID, rootProject.jitPackVersion)
+    } else {
+        version = getSelectVersion()
+        publishToMavenCentral(true)
+        signAllPublications()
+    }
 
     pom {
         it.withXml {
