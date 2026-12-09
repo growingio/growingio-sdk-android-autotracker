@@ -646,15 +646,26 @@ public class ForceLoginEventSenderTest {
         try (Cursor cursor = db.query(EventDataTable.TABLE_EVENTS,
                 new String[]{EventDataTable.COLUMN_FORCE_LOGIN_PENDING, EventDataTable.COLUMN_DATA},
                 null, null, null, null, EventDataTable.COLUMN_ID)) {
-            Truth.assertThat(cursor.getCount()).isEqualTo(106);
-            Truth.assertThat(cursor.moveToFirst()).isTrue();
-            Truth.assertThat(cursor.getInt(0)).isEqualTo(1);
-            Truth.assertThat(new String(cursor.getBlob(1))).isEqualTo("{malformed}");
+            Truth.assertThat(cursor.getCount()).isEqualTo(105);
             while (cursor.moveToNext()) {
                 Truth.assertThat(cursor.getInt(0)).isEqualTo(0);
                 Truth.assertThat(new JSONObject(new String(cursor.getBlob(1))).getString("deviceId")).isEqualTo("visitor-A");
             }
         }
+
+        List<byte[]> requests = new ArrayList<>();
+        eventSenderProvider.setEventNetSender((events, mediaType) -> {
+            requests.add(events);
+            return new SendResponse(204, 1000L);
+        });
+        context.getConfigurationProvider().core().setDataCollectionEnabled(true);
+        eventSenderProvider.sendEvents(false);
+        int sentCount = 0;
+        for (byte[] request : requests) {
+            sentCount += new JSONArray(new String(request, StandardCharsets.UTF_8)).length();
+        }
+        Truth.assertThat(sentCount).isEqualTo(105);
+        Truth.assertThat(pendingFlags()).isEmpty();
     }
 
     @Test

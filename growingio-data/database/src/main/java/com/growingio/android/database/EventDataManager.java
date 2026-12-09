@@ -62,6 +62,8 @@ public class EventDataManager {
     private static final Object PENDING_INSERT_LOCK = new Object();
     private static final String CONFIRM_PENDING_EVENT = "UPDATE " + TABLE_EVENTS + " SET " + COLUMN_DATA
             + "=?, " + COLUMN_FORCE_LOGIN_PENDING + "=0 WHERE " + COLUMN_ID + "=? AND " + COLUMN_FORCE_LOGIN_PENDING + "=1";
+    private static final String DELETE_PENDING_EVENT = "DELETE FROM " + TABLE_EVENTS
+            + " WHERE " + COLUMN_ID + "=? AND " + COLUMN_FORCE_LOGIN_PENDING + "=1";
 
     private final TrackerContext context;
     private final String eventsInfoAuthority;
@@ -195,8 +197,9 @@ public class EventDataManager {
         ForceLoginProvider forceLoginProvider = context.getProvider(ForceLoginProvider.class);
         String deviceId = forceLoginProvider.currentDeviceId();
         db.beginTransaction();
-        try (SQLiteStatement update = db.compileStatement(CONFIRM_PENDING_EVENT)) {
-            confirmStoredEvents(db, update, formatter, deviceId);
+        try (SQLiteStatement update = db.compileStatement(CONFIRM_PENDING_EVENT);
+             SQLiteStatement delete = db.compileStatement(DELETE_PENDING_EVENT)) {
+            confirmStoredEvents(db, update, delete, formatter, deviceId);
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
@@ -204,7 +207,7 @@ public class EventDataManager {
         return true;
     }
 
-    private void confirmStoredEvents(SQLiteDatabase db, SQLiteStatement update,
+    private void confirmStoredEvents(SQLiteDatabase db, SQLiteStatement update, SQLiteStatement delete,
                                      ModelLoader<EventFormatData, EventByteArray> formatter, String deviceId) {
         long lastId = 0;
         while (true) {
@@ -228,7 +231,7 @@ public class EventDataManager {
                 return;
             }
             for (int i = 0; i < rows.size(); i++) {
-                confirmPendingRow(update, formatter, rows.keyAt(i), rows.valueAt(i), deviceId);
+                confirmPendingRow(update, delete, formatter, rows.keyAt(i), rows.valueAt(i), deviceId);
             }
         }
     }
@@ -241,11 +244,16 @@ public class EventDataManager {
         return formatter.buildLoadData(EventFormatData.replaceDeviceId(data, deviceId)).fetcher.executeData().getBodyData();
     }
 
-    private void confirmPendingRow(SQLiteStatement update, ModelLoader<EventFormatData, EventByteArray> formatter,
+    private void confirmPendingRow(SQLiteStatement update, SQLiteStatement delete,
+                                   ModelLoader<EventFormatData, EventByteArray> formatter,
                                    long rowId, byte[] data, String deviceId) {
         byte[] updated = replaceStoredDeviceId(formatter, data, deviceId);
         if (updated == null) {
-            // The normal formatter handles a malformed record when assembling the batch.
+            Logger.e(TAG, "pending event data is malformed, delete it.");
+            delete.bindLong(1, rowId);
+            if (delete.executeUpdateDelete() != 1) {
+                throw new SQLException("Pending event changed before malformed data was deleted");
+            }
             return;
         }
         update.bindBlob(1, updated);
