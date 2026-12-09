@@ -17,8 +17,11 @@ package com.growingio.android.database;
 
 import android.app.Application;
 import android.content.Context;
+import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteException;
+import android.net.Uri;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -28,13 +31,16 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.android.controller.ContentProviderController;
 import org.robolectric.annotation.Config;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static com.growingio.android.database.EventDataTable.COLUMN_FORCE_LOGIN_PENDING;
+import static com.growingio.android.database.EventDataTable.INDEX_FORCE_LOGIN_PENDING;
 import static com.growingio.android.database.EventDataTable.TABLE_EVENTS;
 
 @Config(manifest = Config.NONE)
@@ -43,7 +49,7 @@ public class ForceLoginPendingColumnTest {
 
     private static final String DATABASE_NAME = "force-login-pending-column.db";
 
-    // 老版本 SDK 创建的表：没有强制登录待替换列
+    // 老版本 SDK 创建的表：没有强制登录待确认列
     private static final String OLD_CREATE_TABLE_EVENTS =
             "CREATE TABLE IF NOT EXISTS " + TABLE_EVENTS + "(\n"
                     + "_id INTEGER PRIMARY KEY AUTOINCREMENT,\n"
@@ -60,6 +66,7 @@ public class ForceLoginPendingColumnTest {
     @After
     public void deleteDatabase() {
         application.deleteDatabase(DATABASE_NAME);
+        application.deleteDatabase("growingio.db");
     }
 
     @Test
@@ -69,6 +76,7 @@ public class ForceLoginPendingColumnTest {
         oldDb.setVersion(1);
         oldDb.insert(TABLE_EVENTS, null, EventDataTable.putValues(new byte[]{1}, "CUSTOM", 2));
         Truth.assertThat(columns(oldDb)).doesNotContain(COLUMN_FORCE_LOGIN_PENDING);
+        Truth.assertThat(indexes(oldDb)).doesNotContain(INDEX_FORCE_LOGIN_PENDING);
         oldDb.close();
 
         EventDataSQLiteOpenHelper helper = new EventDataSQLiteOpenHelper(application, DATABASE_NAME);
@@ -76,6 +84,7 @@ public class ForceLoginPendingColumnTest {
         // 不升级数据库版本：onUpgrade 会删表，且老版本 SDK 无法打开更高版本的数据库
         Truth.assertThat(db.getVersion()).isEqualTo(1);
         Truth.assertThat(columns(db)).contains(COLUMN_FORCE_LOGIN_PENDING);
+        Truth.assertThat(indexes(db)).contains(INDEX_FORCE_LOGIN_PENDING);
         // 老版本写入的事件按普通事件处理
         Truth.assertThat(pendingFlags(db)).containsExactly(0);
 
@@ -84,9 +93,11 @@ public class ForceLoginPendingColumnTest {
         Truth.assertThat(pendingFlags(db)).containsExactly(0, 1, 0).inOrder();
         helper.close();
 
-        // 再次打开：列已存在，不重复补列，数据保留
+        // 再次打开：列和索引已存在，重复打开幂等，数据保留
         EventDataSQLiteOpenHelper reopened = new EventDataSQLiteOpenHelper(application, DATABASE_NAME);
-        Truth.assertThat(pendingFlags(reopened.getWritableDatabase())).containsExactly(0, 1, 0).inOrder();
+        SQLiteDatabase reopenedDb = reopened.getWritableDatabase();
+        Truth.assertThat(indexes(reopenedDb)).contains(INDEX_FORCE_LOGIN_PENDING);
+        Truth.assertThat(pendingFlags(reopenedDb)).containsExactly(0, 1, 0).inOrder();
         reopened.close();
     }
 
@@ -96,27 +107,85 @@ public class ForceLoginPendingColumnTest {
         SQLiteDatabase db = helper.getWritableDatabase();
         Truth.assertThat(db.getVersion()).isEqualTo(1);
         Truth.assertThat(columns(db)).contains(COLUMN_FORCE_LOGIN_PENDING);
+        Truth.assertThat(indexes(db)).contains(INDEX_FORCE_LOGIN_PENDING);
         db.insert(TABLE_EVENTS, null, EventDataTable.putValues(new byte[]{1}, "CUSTOM", 2, true));
         Truth.assertThat(pendingFlags(db)).containsExactly(1);
         helper.close();
     }
 
     @Test
-    public void pendingEventIsKeptWhenColumnIsMissing() {
-        // 模拟补列失败：表中没有待替换列
-        SQLiteDatabase db = application.openOrCreateDatabase(DATABASE_NAME, Context.MODE_PRIVATE, null);
-        db.execSQL(OLD_CREATE_TABLE_EVENTS);
+    public void pendingEventFailsClosedWhenColumnIsMissing() {
+        // 模拟补列失败：表中没有待确认列
+        SQLiteDatabase oldDb = application.openOrCreateDatabase(DATABASE_NAME, Context.MODE_PRIVATE, null);
+        oldDb.execSQL(OLD_CREATE_TABLE_EVENTS);
+        oldDb.setVersion(1);
+        oldDb.close();
 
-        long pendingRowId = EventDataTable.insertEvent(db, EventDataTable.putValues(new byte[]{1}, "CUSTOM", 2, true));
-        long normalRowId = EventDataTable.insertEvent(db, EventDataTable.putValues(new byte[]{2}, "CUSTOM", 2, false));
+        ContentProviderController<EventDataContentProvider> controller =
+                Robolectric.buildContentProvider(EventDataContentProvider.class);
+        ProviderInfo providerInfo = new ProviderInfo();
+        providerInfo.authority = application.getPackageName() + "." + EventDataContentProvider.CONTENT_PROVIDER_NAME;
+        EventDataContentProvider provider = controller.create(providerInfo).get();
+        provider.dbHelper.close();
+        provider.dbHelper = new EventDataSQLiteOpenHelper(application, DATABASE_NAME) {
+            @Override
+            protected void ensureForceLoginPendingColumn(SQLiteDatabase db) {
+                throw new SQLiteException("simulated column migration failure");
+            }
+        };
 
-        // 待替换事件去掉标志后按普通事件写入，不丢失
-        Truth.assertThat(pendingRowId).isGreaterThan(0L);
-        Truth.assertThat(normalRowId).isGreaterThan(0L);
+        Uri uri = Uri.parse("content://" + providerInfo.authority + "/" + TABLE_EVENTS);
+        Uri pendingInsert = provider.insert(uri, EventDataTable.putValues(new byte[]{1}, "CUSTOM", 2, true));
+        Uri normalInsert = provider.insert(uri, EventDataTable.putValues(new byte[]{2}, "CUSTOM", 2, false));
+
+        // 缺列时不剥离 pending 标志，插入显式失败返回 null（不包装成 .../-1）；普通事件不受影响
+        Truth.assertThat(pendingInsert).isNull();
+        Truth.assertThat(normalInsert).isNotNull();
+        SQLiteDatabase db = provider.dbHelper.getReadableDatabase();
+        Truth.assertThat(EventDataTable.insertEvent(db, EventDataTable.putValues(new byte[]{3}, "CUSTOM", 2, true)))
+                .isEqualTo(-1L);
         try (Cursor cursor = db.rawQuery("SELECT _data FROM " + TABLE_EVENTS + " ORDER BY _id ASC", null)) {
-            Truth.assertThat(cursor.getCount()).isEqualTo(2);
+            Truth.assertThat(cursor.getCount()).isEqualTo(1);
+            Truth.assertThat(cursor.moveToFirst()).isTrue();
+            Truth.assertThat(cursor.getBlob(0)).isEqualTo(new byte[]{2});
         }
-        db.close();
+        provider.shutdown();
+    }
+
+    @Test
+    public void columnMigrationSelfHealsOnExplicitRetryAndToleratesIndexFailure() {
+        SQLiteDatabase oldDb = application.openOrCreateDatabase(DATABASE_NAME, Context.MODE_PRIVATE, null);
+        oldDb.execSQL(OLD_CREATE_TABLE_EVENTS);
+        oldDb.setVersion(1);
+        oldDb.close();
+
+        final boolean[] failColumn = {true};
+        EventDataSQLiteOpenHelper helper = new EventDataSQLiteOpenHelper(application, DATABASE_NAME) {
+            @Override
+            protected void ensureForceLoginPendingColumn(SQLiteDatabase db) {
+                if (failColumn[0]) {
+                    throw new SQLiteException("transient migration failure");
+                }
+                super.ensureForceLoginPendingColumn(db);
+            }
+
+            @Override
+            protected void ensureForceLoginPendingIndex(SQLiteDatabase db) {
+                throw new SQLiteException("simulated index creation failure");
+            }
+        };
+
+        helper.getWritableDatabase();
+        Truth.assertThat(helper.isForceLoginPendingColumnReady()).isFalse();
+        Truth.assertThat(helper.ensureForceLoginPendingColumnReady()).isFalse();
+
+        // 同一个 SQLiteOpenHelper 不重走 onOpen，显式重试补列自愈，且索引失败不影响列就绪判定
+        failColumn[0] = false;
+        Truth.assertThat(helper.ensureForceLoginPendingColumnReady()).isTrue();
+        Truth.assertThat(helper.isForceLoginPendingColumnReady()).isTrue();
+        Truth.assertThat(columns(helper.getReadableDatabase())).contains(COLUMN_FORCE_LOGIN_PENDING);
+        Truth.assertThat(indexes(helper.getReadableDatabase())).doesNotContain(INDEX_FORCE_LOGIN_PENDING);
+        helper.close();
     }
 
     @Test
@@ -131,6 +200,17 @@ public class ForceLoginPendingColumnTest {
     private List<String> columns(SQLiteDatabase db) {
         List<String> result = new ArrayList<>();
         try (Cursor cursor = db.rawQuery("PRAGMA table_info(" + TABLE_EVENTS + ")", null)) {
+            int nameIndex = cursor.getColumnIndex("name");
+            while (cursor.moveToNext()) {
+                result.add(cursor.getString(nameIndex));
+            }
+        }
+        return result;
+    }
+
+    private List<String> indexes(SQLiteDatabase db) {
+        List<String> result = new ArrayList<>();
+        try (Cursor cursor = db.rawQuery("PRAGMA index_list(" + TABLE_EVENTS + ")", null)) {
             int nameIndex = cursor.getColumnIndex("name");
             while (cursor.moveToNext()) {
                 result.add(cursor.getString(nameIndex));

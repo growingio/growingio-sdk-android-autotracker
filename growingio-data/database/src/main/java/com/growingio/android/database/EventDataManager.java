@@ -177,10 +177,11 @@ public class EventDataManager {
     }
 
     private boolean confirmPendingEvents(EventDataSQLiteOpenHelper helper) {
-        SQLiteDatabase db = helper.getWritableDatabase();
-        if (!helper.isForceLoginPendingColumnReady()) {
-            return true;
+        if (!helper.ensureForceLoginPendingColumnReady()) {
+            Logger.e(TAG, "force login pending column is not ready, abort confirming pending events");
+            return false;
         }
+        SQLiteDatabase db = helper.getWritableDatabase();
         try (Cursor pending = db.rawQuery("SELECT 1 FROM " + TABLE_EVENTS
                 + " WHERE " + COLUMN_FORCE_LOGIN_PENDING + "=1 LIMIT 1", null)) {
             if (!pending.moveToFirst()) {

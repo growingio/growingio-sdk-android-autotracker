@@ -94,6 +94,9 @@ public class EventDataContentProvider extends ContentProvider {
         SQLiteDatabase db = dbHelper.getWritableDatabase();
         if (MATCHER.match(uri) == EVENT_DATA_CODE) {
             long rowId = EventDataTable.insertEvent(db, values);
+            if (rowId == -1) {
+                return null;
+            }
             Uri insertUri = ContentUris.withAppendedId(uri, rowId);
             this.getContext().getContentResolver().notifyChange(uri, null);
             return insertUri;

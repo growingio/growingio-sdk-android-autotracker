@@ -35,7 +35,7 @@ public class EventDataSQLiteOpenHelper extends SQLiteOpenHelper {
         super(context, databaseName, null, DATABASE_VERSION);
     }
 
-    EventDataSQLiteOpenHelper(Context context) {
+    public EventDataSQLiteOpenHelper(Context context) {
         super(context, DATABASE_NAME, null, DATABASE_VERSION);
     }
 
@@ -43,26 +43,69 @@ public class EventDataSQLiteOpenHelper extends SQLiteOpenHelper {
     public void onCreate(SQLiteDatabase db) {
         db.execSQL(EventDataTable.CREATE_TABLE_EVENTS);
         forceLoginPendingColumnReady = true;
+        tryEnsureForceLoginPendingIndex(db);
     }
 
     @Override
     public void onOpen(SQLiteDatabase db) {
         super.onOpen(db);
+        if (!forceLoginPendingColumnReady) {
+            ensureForceLoginPendingColumnReady(db);
+        }
+    }
+
+    boolean ensureForceLoginPendingColumnReady() {
+        if (forceLoginPendingColumnReady) {
+            return true;
+        }
+        return ensureForceLoginPendingColumnReady(getWritableDatabase());
+    }
+
+    boolean ensureForceLoginPendingColumnReady(SQLiteDatabase db) {
+        if (forceLoginPendingColumnReady) {
+            return true;
+        }
         if (db.isReadOnly()) {
             forceLoginPendingColumnReady = EventDataTable.hasForceLoginPendingColumn(db);
-            return;
+            return forceLoginPendingColumnReady;
         }
         try {
-            EventDataTable.ensureForceLoginPendingColumn(db);
-            forceLoginPendingColumnReady = true;
+            ensureForceLoginPendingColumn(db);
+            forceLoginPendingColumnReady = EventDataTable.hasForceLoginPendingColumn(db);
         } catch (Exception e) {
             Logger.e(TAG, e, "failed to add force login pending column");
             forceLoginPendingColumnReady = EventDataTable.hasForceLoginPendingColumn(db);
         }
+        if (forceLoginPendingColumnReady) {
+            tryEnsureForceLoginPendingIndex(db);
+        }
+        return forceLoginPendingColumnReady;
+    }
+
+    private void tryEnsureForceLoginPendingIndex(SQLiteDatabase db) {
+        try {
+            ensureForceLoginPendingIndex(db);
+        } catch (Exception e) {
+            Logger.w(TAG, e, "failed to create force login pending index");
+        }
+    }
+
+    protected void ensureForceLoginPendingColumn(SQLiteDatabase db) {
+        EventDataTable.ensureForceLoginPendingColumn(db);
+    }
+
+    protected void ensureForceLoginPendingIndex(SQLiteDatabase db) {
+        EventDataTable.ensureForceLoginPendingIndex(db);
     }
 
     boolean isForceLoginPendingColumnReady() {
         return forceLoginPendingColumnReady;
+    }
+
+    @Override
+    public synchronized void close() {
+        super.close();
+        forceLoginPendingColumnReady = false;
     }
 
     @Override

@@ -21,6 +21,7 @@ import android.content.Context;
 import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteException;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.net.Uri;
@@ -31,6 +32,7 @@ import androidx.test.core.app.ApplicationProvider;
 import com.google.common.truth.Truth;
 import com.growingio.android.database.DatabaseDataLoader;
 import com.growingio.android.database.EventDataContentProvider;
+import com.growingio.android.database.EventDataSQLiteOpenHelper;
 import com.growingio.android.database.EventDataTable;
 import com.growingio.android.json.JsonDataLoader;
 import com.growingio.android.protobuf.EventV3Protocol;
@@ -653,6 +655,113 @@ public class ForceLoginEventSenderTest {
                 Truth.assertThat(new JSONObject(new String(cursor.getBlob(1))).getString("deviceId")).isEqualTo("visitor-A");
             }
         }
+    }
+
+    @Test
+    public void missingColumnFailsClosedAndSelfHealsOnRetry() throws Exception {
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, new JsonDataLoader.Factory());
+        String generatedDeviceId = context.getDeviceInfoProvider().getDeviceId();
+        CustomEvent legacy = legacyEvent("legacy-before-migration");
+        byte[] legacyBytes = EventBuilderProvider.toJson(legacy).toString().getBytes(StandardCharsets.UTF_8);
+
+        contentProvider.dbHelper.close();
+        application.deleteDatabase("growingio.db");
+        SQLiteDatabase oldDb = application.openOrCreateDatabase("growingio.db", Context.MODE_PRIVATE, null);
+        oldDb.execSQL("CREATE TABLE IF NOT EXISTS " + EventDataTable.TABLE_EVENTS + "("
+                + "_id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + "_created INTEGER NOT NULL,"
+                + "_modified INTEGER NOT NULL,"
+                + "_data BLOB NOT NULL,"
+                + "_event_type TEXT NOT NULL,"
+                + "_policy INTEGER NOT NULL);");
+        oldDb.setVersion(1);
+        oldDb.insertOrThrow(EventDataTable.TABLE_EVENTS, null,
+                EventDataTable.putValues(legacyBytes, "TRACK", legacy.getSendPolicy(), false));
+        oldDb.close();
+
+        final boolean[] failColumnMigration = {true};
+        contentProvider.dbHelper = new EventDataSQLiteOpenHelper(application) {
+            @Override
+            protected void ensureForceLoginPendingColumn(SQLiteDatabase db) {
+                if (failColumnMigration[0]) {
+                    throw new SQLiteException("transient migration failure");
+                }
+                super.ensureForceLoginPendingColumn(db);
+            }
+        };
+
+        // 缺列时 pending 事件入库显式失败，不剥离标志降级成普通事件
+        CustomEvent failedWhileMissing = customEvent("failed-while-missing");
+        eventSenderProvider.cacheEvent(failedWhileMissing);
+        try (Cursor cursor = contentProvider.dbHelper.getReadableDatabase()
+                .rawQuery("SELECT COUNT(*) FROM " + EventDataTable.TABLE_EVENTS, null)) {
+            Truth.assertThat(cursor.moveToFirst()).isTrue();
+            Truth.assertThat(cursor.getInt(0)).isEqualTo(1);
+        }
+
+        List<byte[]> requests = new ArrayList<>();
+        eventSenderProvider.setEventNetSender((events, mediaType) -> {
+            requests.add(events);
+            return new SendResponse(204, 1000L);
+        });
+        ForceLoginProvider forceLoginProvider = context.getProvider(ForceLoginProvider.class);
+        Truth.assertThat(forceLoginProvider.identify("visitor-A")).isTrue();
+
+        // 缺列未恢复时确认返回失败、触发 backoff 且终止发送
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(requests).isEmpty();
+        Object sendHandler = ReflectionHelpers.getField(eventSenderProvider, "sendHandler");
+        Truth.assertThat((Boolean) ReflectionHelpers.callInstanceMethod(sendHandler, "isNotBackoffState")).isFalse();
+
+        // 同一 SQLiteOpenHelper 显式重试补列自愈（不重走 onOpen）
+        failColumnMigration[0] = false;
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(requests).hasSize(1);
+        Truth.assertThat(jsonDeviceIds(requests.get(0))).containsExactly("legacy-before-migration", generatedDeviceId);
+        Truth.assertThat((Boolean) ReflectionHelpers.callInstanceMethod(sendHandler, "isNotBackoffState")).isTrue();
+
+        // 自愈后新产生的待确认事件可正常写入、确认并发送
+        restartTracker();
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, new JsonDataLoader.Factory());
+        eventSenderProvider.cacheEvent(customEvent("pending-after-heal"));
+        Truth.assertThat(pendingFlags()).containsExactly(1);
+        eventSenderProvider.setEventNetSender((events, mediaType) -> {
+            requests.add(events);
+            return new SendResponse(204, 1000L);
+        });
+        ForceLoginProvider restartedProvider = context.getProvider(ForceLoginProvider.class);
+        Truth.assertThat(restartedProvider.identify("visitor-B")).isTrue();
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(requests).hasSize(2);
+        Truth.assertThat(jsonDeviceIds(requests.get(1))).containsExactly("pending-after-heal", "visitor-B");
+    }
+
+    @Test
+    public void indexCreationFailureDoesNotBreakPendingConfirmation() throws Exception {
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, new JsonDataLoader.Factory());
+        contentProvider.dbHelper.close();
+        application.deleteDatabase("growingio.db");
+        contentProvider.dbHelper = new EventDataSQLiteOpenHelper(application) {
+            @Override
+            protected void ensureForceLoginPendingIndex(SQLiteDatabase db) {
+                throw new SQLiteException("simulated index creation failure");
+            }
+        };
+
+        eventSenderProvider.cacheEvent(customEvent("pending-without-index"));
+        Truth.assertThat(pendingFlags()).containsExactly(1);
+
+        List<byte[]> requests = new ArrayList<>();
+        eventSenderProvider.setEventNetSender((events, mediaType) -> {
+            requests.add(events);
+            return new SendResponse(204, 1000L);
+        });
+        ForceLoginProvider forceLoginProvider = context.getProvider(ForceLoginProvider.class);
+        Truth.assertThat(forceLoginProvider.identify("visitor-no-index")).isTrue();
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(requests).hasSize(1);
+        Truth.assertThat(jsonDeviceIds(requests.get(0))).containsExactly("pending-without-index", "visitor-no-index");
+        Truth.assertThat(pendingFlags()).isEmpty();
     }
 
     private CountDownLatch afterIdentifyWork() {

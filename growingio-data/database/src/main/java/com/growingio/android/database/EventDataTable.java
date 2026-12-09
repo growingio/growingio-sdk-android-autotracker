@@ -52,16 +52,32 @@ public class EventDataTable {
     private static final String ADD_COLUMN_FORCE_LOGIN_PENDING =
             "ALTER TABLE " + TABLE_EVENTS + " ADD COLUMN " + COLUMN_FORCE_LOGIN_PENDING + " INTEGER NOT NULL DEFAULT 0;";
 
+    static final String INDEX_FORCE_LOGIN_PENDING = "idx_events_force_login_pending";
+    private static final String CREATE_INDEX_FORCE_LOGIN_PENDING =
+            "CREATE INDEX IF NOT EXISTS " + INDEX_FORCE_LOGIN_PENDING + " ON " + TABLE_EVENTS
+                    + "(" + COLUMN_FORCE_LOGIN_PENDING + ", " + COLUMN_ID + ");";
+
     public static final String DROP_TABLE_EVENTS = "DROP TABLE IF EXISTS " + TABLE_EVENTS + ";";
 
     /**
-     * 老版本创建的表没有强制登录待替换列时补充该列。
+     * 老版本创建的表没有强制登录待确认列时补充该列。
      * 不通过升级数据库版本实现：onUpgrade 会删表重建，且老版本 SDK（降级后）遇到更高的数据库版本会无法打开；
-     * 列默认值为 0，老版本 SDK 写入时不带该列按普通事件处理，读取时忽略该列（待替换事件按自动生成的设备 ID 上报）。
+     * 列默认值为 0，老版本 SDK 写入时不带该列按普通事件处理，读取时忽略该列。
      */
     static void ensureForceLoginPendingColumn(SQLiteDatabase db) {
         if (!hasForceLoginPendingColumn(db)) {
             db.execSQL(ADD_COLUMN_FORCE_LOGIN_PENDING);
+        }
+    }
+
+    static void ensureForceLoginPendingIndex(SQLiteDatabase db) {
+        if (db.isReadOnly()) {
+            return;
+        }
+        try {
+            db.execSQL(CREATE_INDEX_FORCE_LOGIN_PENDING);
+        } catch (Exception e) {
+            Logger.w(TAG, e, "failed to create force login pending index");
         }
     }
 
@@ -78,18 +94,10 @@ public class EventDataTable {
     }
 
     /**
-     * 写入事件。补列失败时表中没有待替换列，带该列的写入会失败（insert 返回 -1）：
-     * 此时去掉待替换标志按普通事件写入，事件按自动生成的设备 ID 上报，不丢失。
+     * 写入事件。缺列时带待确认标志的写入直接返回 -1（fail-closed），不剥离标志降级为普通已确认事件。
      */
     static long insertEvent(SQLiteDatabase db, ContentValues values) {
-        long rowId = db.insert(TABLE_EVENTS, null, values);
-        if (rowId == -1 && values.containsKey(COLUMN_FORCE_LOGIN_PENDING)) {
-            Logger.w(TAG, "insert force login pending event failed, retry without the pending flag");
-            ContentValues fallback = new ContentValues(values);
-            fallback.remove(COLUMN_FORCE_LOGIN_PENDING);
-            rowId = db.insert(TABLE_EVENTS, null, fallback);
-        }
-        return rowId;
+        return db.insert(TABLE_EVENTS, null, values);
     }
 
     public static ContentValues putValues(byte[] data, String eventType, Integer policy) {
