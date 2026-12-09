@@ -154,8 +154,10 @@ public class ForceLoginEventSenderTest {
 
         eventSenderProvider.sendEvents(false);
         Truth.assertThat(requests).isEmpty();
-        Map<String, String> stored = jsonDeviceIds(queryEvents(pending).getData());
-        Truth.assertThat(stored).containsExactly("legacy-json", generatedDeviceId, "pending-json", generatedDeviceId);
+        Truth.assertThat(storedJsonDeviceIds())
+                .containsExactly("legacy-json", generatedDeviceId, "pending-json", generatedDeviceId);
+        Truth.assertThat(jsonDeviceIds(queryEvents(pending).getData()))
+                .containsExactly("legacy-json", generatedDeviceId);
         Truth.assertThat(pendingFlags()).containsExactly(0, 1).inOrder();
 
         ConnectivityManager manager = (ConnectivityManager) application.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -775,6 +777,131 @@ public class ForceLoginEventSenderTest {
         Truth.assertThat(pendingFlags()).isEmpty();
     }
 
+    @Test
+    public void pendingRowInsertedBetweenConfirmAndQuerySurvivesDeleteAndFailureUpdate() throws Exception {
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, new JsonDataLoader.Factory());
+        String generatedDeviceId = context.getDeviceInfoProvider().getDeviceId();
+        CustomEvent racePending1 = customEvent("race-pending-1");
+        CustomEvent racePending2 = customEvent("race-pending-2");
+        ForceLoginProvider forceLoginProvider = context.getProvider(ForceLoginProvider.class);
+        Truth.assertThat(forceLoginProvider.identify("visitor-A")).isTrue();
+        CustomEvent confirmed1 = customEvent("confirmed-1");
+        CustomEvent confirmed2 = customEvent("confirmed-2");
+
+        // 1. 发送失败降级路径（updateEventsWhenSendFailed）：较小 _id 的 pending=1 行不被查询、不被上传、不被改成 UNDELIVERED
+        List<byte[]> failedRequests = new ArrayList<>();
+        eventSenderProvider.setEventNetSender((events, mediaType) -> {
+            failedRequests.add(events);
+            return new SendResponse(503, 1000L);
+        });
+        contentProvider.runBeforeNextQueryForPolicy(confirmed1.getSendPolicy(), () -> {
+            insertStoredEvent(racePending1, "TRACK", true);
+            insertStoredEvent(confirmed1, "TRACK", false);
+        });
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(failedRequests).hasSize(1);
+        Truth.assertThat(jsonDeviceIds(failedRequests.get(0))).containsExactly("confirmed-1", "visitor-A");
+        try (Cursor cursor = contentProvider.dbHelper.getReadableDatabase().query(
+                EventDataTable.TABLE_EVENTS,
+                new String[]{EventDataTable.COLUMN_EVENT_TYPE, EventDataTable.COLUMN_FORCE_LOGIN_PENDING, EventDataTable.COLUMN_DATA},
+                null, null, null, null, EventDataTable.COLUMN_ID + " ASC")) {
+            Truth.assertThat(cursor.getCount()).isEqualTo(2);
+            Truth.assertThat(cursor.moveToFirst()).isTrue();
+            Truth.assertThat(cursor.getString(0)).isEqualTo("TRACK");
+            Truth.assertThat(cursor.getInt(1)).isEqualTo(1);
+            Truth.assertThat(new JSONObject(new String(cursor.getBlob(2), StandardCharsets.UTF_8)).getString("deviceId"))
+                    .isEqualTo(generatedDeviceId);
+            Truth.assertThat(cursor.moveToNext()).isTrue();
+            Truth.assertThat(cursor.getString(0)).isEqualTo("UNDELIVERED");
+            Truth.assertThat(cursor.getInt(1)).isEqualTo(0);
+        }
+
+        // 2. 发送成功删除路径（removeEvents）：较小 _id 的 pending=1 行不被范围误删，并在下一轮确认后以 visitor-A 上传
+        eventSenderProvider.removeAllEvents();
+        List<byte[]> succeededRequests = new ArrayList<>();
+        final boolean[] checkedAfterDelete = {false};
+        eventSenderProvider.setEventNetSender((events, mediaType) -> {
+            succeededRequests.add(events);
+            return new SendResponse(204, 1000L);
+        });
+        contentProvider.runBeforeNextQueryForPolicy(confirmed2.getSendPolicy(), () -> {
+            insertStoredEvent(racePending2, "TRACK", true);
+            insertStoredEvent(confirmed2, "TRACK", false);
+        });
+        contentProvider.afterNextDelete = () -> {
+            checkedAfterDelete[0] = true;
+            Truth.assertThat(pendingFlags()).containsExactly(1);
+            try {
+                Truth.assertThat(storedJsonDeviceIds()).containsExactly("race-pending-2", generatedDeviceId);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        };
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(checkedAfterDelete[0]).isTrue();
+        Truth.assertThat(succeededRequests).hasSize(2);
+        Truth.assertThat(jsonDeviceIds(succeededRequests.get(0))).containsExactly("confirmed-2", "visitor-A");
+        Truth.assertThat(jsonDeviceIds(succeededRequests.get(1))).containsExactly("race-pending-2", "visitor-A");
+        Truth.assertThat(pendingFlags()).isEmpty();
+    }
+
+    @Test
+    public void trailingPendingRowOfDifferentTypeDoesNotBlockConfirmedEvents() throws Exception {
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, new JsonDataLoader.Factory());
+        CustomEvent tailPendingAutotrack = customEvent("tail-pending-autotrack");
+        ForceLoginProvider forceLoginProvider = context.getProvider(ForceLoginProvider.class);
+        Truth.assertThat(forceLoginProvider.identify("visitor-A")).isTrue();
+        CustomEvent confirmedTrack = customEvent("confirmed-track");
+
+        // 直接验证查询层：表尾最大 _id 为 AUTOTRACK 的 pending=1 时，不阻塞前面已确认的 TRACK 事件
+        insertStoredEvent(confirmedTrack, "TRACK", false);
+        insertStoredEvent(tailPendingAutotrack, "AUTOTRACK", true);
+        EventDbResult directQuery = queryEvents(confirmedTrack);
+        Truth.assertThat(directQuery.isSuccess()).isTrue();
+        Truth.assertThat(directQuery.getSum()).isEqualTo(1);
+        Truth.assertThat(directQuery.getEventType()).isEqualTo("TRACK");
+        Truth.assertThat(jsonDeviceIds(directQuery.getData())).containsExactly("confirmed-track", "visitor-A");
+
+        // 再通过确认后、查询前钩子验证完整发送链路
+        eventSenderProvider.removeAllEvents();
+        insertStoredEvent(confirmedTrack, "TRACK", false);
+        contentProvider.runBeforeNextQueryForPolicy(confirmedTrack.getSendPolicy(),
+                () -> insertStoredEvent(tailPendingAutotrack, "AUTOTRACK", true));
+        List<byte[]> requests = new ArrayList<>();
+        eventSenderProvider.setEventNetSender((events, mediaType) -> {
+            requests.add(events);
+            return new SendResponse(204, 1000L);
+        });
+        eventSenderProvider.sendEvents(false);
+        Truth.assertThat(requests).hasSize(2);
+        Truth.assertThat(jsonDeviceIds(requests.get(0))).containsExactly("confirmed-track", "visitor-A");
+        Truth.assertThat(jsonDeviceIds(requests.get(1))).containsExactly("tail-pending-autotrack", "visitor-A");
+        Truth.assertThat(pendingFlags()).isEmpty();
+    }
+
+    @Test
+    public void queryEventsAndDeleteSkipsPendingRowsWithoutDeletingThem() throws Exception {
+        context.getRegistry().register(EventFormatData.class, EventByteArray.class, new JsonDataLoader.Factory());
+        String generatedDeviceId = context.getDeviceInfoProvider().getDeviceId();
+        CustomEvent pendingFirst = customEvent("pending-first");
+        CustomEvent pendingTailOther = customEvent("pending-tail-other");
+        ForceLoginProvider forceLoginProvider = context.getProvider(ForceLoginProvider.class);
+        Truth.assertThat(forceLoginProvider.identify("visitor-A")).isTrue();
+        CustomEvent confirmedMiddle = customEvent("confirmed-middle");
+
+        insertStoredEvent(pendingFirst, "TRACK", true);
+        insertStoredEvent(confirmedMiddle, "TRACK", false);
+        insertStoredEvent(pendingTailOther, "AUTOTRACK", true);
+
+        EventDbResult result = eventSenderProvider.getGEventsFromPolicy(confirmedMiddle.getSendPolicy());
+        Truth.assertThat(result.isSuccess()).isTrue();
+        Truth.assertThat(result.getSum()).isEqualTo(1);
+        Truth.assertThat(jsonDeviceIds(result.getData())).containsExactly("confirmed-middle", "visitor-A");
+        Truth.assertThat(pendingFlags()).containsExactly(1, 1).inOrder();
+        Truth.assertThat(storedJsonDeviceIds())
+                .containsExactly("pending-first", generatedDeviceId, "pending-tail-other", generatedDeviceId);
+    }
+
     private CountDownLatch afterIdentifyWork() {
         CountDownLatch sent = new CountDownLatch(1);
         Handler sender = ReflectionHelpers.getField(eventSenderProvider, "sendHandler");
@@ -798,6 +925,24 @@ public class ForceLoginEventSenderTest {
                 EventDataTable.putValues(data, "TRACK", policy, true));
     }
 
+    private long insertStoredEvent(CustomEvent event, String dbEventType, boolean pending) {
+        byte[] data = EventBuilderProvider.toJson(event).toString().getBytes(StandardCharsets.UTF_8);
+        return contentProvider.dbHelper.getWritableDatabase().insertOrThrow(EventDataTable.TABLE_EVENTS, null,
+                EventDataTable.putValues(data, dbEventType, event.getSendPolicy(), pending));
+    }
+
+    private Map<String, String> storedJsonDeviceIds() throws Exception {
+        Map<String, String> result = new HashMap<>();
+        try (Cursor cursor = contentProvider.dbHelper.getReadableDatabase().query(EventDataTable.TABLE_EVENTS,
+                new String[]{EventDataTable.COLUMN_DATA}, null, null, null, null, EventDataTable.COLUMN_ID + " ASC")) {
+            while (cursor.moveToNext()) {
+                JSONObject event = new JSONObject(new String(cursor.getBlob(0), StandardCharsets.UTF_8));
+                result.put(event.optString("eventName", event.getString("eventType")), event.getString("deviceId"));
+            }
+        }
+        return result;
+    }
+
     private interface DeviceIdsDecoder {
         Map<String, String> decode(byte[] data) throws Exception;
     }
@@ -806,6 +951,37 @@ public class ForceLoginEventSenderTest {
         final CountDownLatch insertStarted = new CountDownLatch(1);
         final CountDownLatch finishInsert = new CountDownLatch(1);
         volatile boolean pausePendingInsert;
+        volatile int beforeNextQueryPolicy = -1;
+        volatile Runnable beforeNextQuery;
+        volatile Runnable afterNextDelete;
+
+        void runBeforeNextQueryForPolicy(int policy, Runnable action) {
+            this.beforeNextQueryPolicy = policy;
+            this.beforeNextQuery = action;
+        }
+
+        @Override
+        public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
+            Runnable hook = beforeNextQuery;
+            if (hook != null && selection != null
+                    && selection.contains(EventDataTable.COLUMN_POLICY + "=" + beforeNextQueryPolicy)) {
+                beforeNextQuery = null;
+                beforeNextQueryPolicy = -1;
+                hook.run();
+            }
+            return super.query(uri, projection, selection, selectionArgs, sortOrder);
+        }
+
+        @Override
+        public int delete(Uri uri, String selection, String[] selectionArgs) {
+            int deleted = super.delete(uri, selection, selectionArgs);
+            Runnable hook = afterNextDelete;
+            if (hook != null) {
+                afterNextDelete = null;
+                hook.run();
+            }
+            return deleted;
+        }
 
         @Override
         public Uri insert(Uri uri, ContentValues values) {
