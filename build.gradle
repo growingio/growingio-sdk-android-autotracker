@@ -22,6 +22,7 @@ ext {
             ? "${System.getenv('GROUP')}.${System.getenv('ARTIFACT')}"
             : "com.github.growingio.growingio-sdk-android-autotracker"
     jitPackVersion = System.getenv("VERSION") ?: libs.versions.growingio.get()
+    sdkVersion = isJitPack ? jitPackVersion : libs.versions.growingio.get()
 }
 
 apply from: "${rootProject.projectDir}/gradle/jacoco.gradle"
