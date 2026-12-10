@@ -36,11 +36,23 @@ dependencies {
 	debugApi project(':growingio-data:protobuf')
 	debugApi project(':growingio-webservice:debugger')
 
-	releaseApi libs.bundles.growingio.tracker.sdk
+	if (rootProject.isJitPack) {
+		releaseApi project(':growingio-tracker-core')
+		releaseApi project(':growingio-network:okhttp3')
+		releaseApi project(':growingio-data:database')
+		releaseApi project(':growingio-data:protobuf')
+		releaseApi project(':growingio-webservice:debugger')
+	} else {
+		releaseApi libs.bundles.growingio.tracker.sdk
+	}
 
 	compileOnly libs.support.appcompat
 
-	releaseImplementation libs.growingio.annotation
+	if (rootProject.isJitPack) {
+		releaseImplementation project(":growingio-annotation")
+	} else {
+		releaseImplementation libs.growingio.annotation
+	}
 	debugImplementation project(":growingio-annotation")
 	annotationProcessor project(":growingio-annotation:compiler")
 }

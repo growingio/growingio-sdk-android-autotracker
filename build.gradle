@@ -16,6 +16,14 @@ plugins {
     alias libs.plugins.maven.publish apply false
 }
 
+ext {
+    isJitPack = System.getenv("JITPACK") == "true"
+    jitPackGroup = System.getenv("GROUP") && System.getenv("ARTIFACT")
+            ? "${System.getenv('GROUP')}.${System.getenv('ARTIFACT')}"
+            : "com.github.growingio.growingio-sdk-android-autotracker"
+    jitPackVersion = System.getenv("VERSION") ?: libs.versions.growingio.get()
+}
+
 apply from: "${rootProject.projectDir}/gradle/jacoco.gradle"
 apply from: "${rootProject.projectDir}/gradle/sonarcloud.gradle"
 
