@@ -106,8 +106,6 @@ public class HybridDomLoader implements ModelLoader<HybridDom, HybridJson> {
         public SuperWebView getSuperWebView() {
             if (dom.getView() instanceof WebView) {
                 return SuperWebView.make((WebView) dom.getView());
-            } else if (ClassExistHelper.instanceOfX5WebView(dom.getView())) {
-                return SuperWebView.makeX5((com.tencent.smtt.sdk.WebView) dom.getView());
             } else if (ClassExistHelper.instanceOfUcWebView(dom.getView())) {
                 return SuperWebView.makeUC((com.uc.webview.export.WebView) dom.getView());
             } else {

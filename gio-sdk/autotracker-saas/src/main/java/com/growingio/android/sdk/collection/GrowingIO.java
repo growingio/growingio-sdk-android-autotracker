@@ -173,11 +173,6 @@ public class GrowingIO implements IGrowingIO {
     }
 
     @Override
-    public void bridgeForX5WebView(com.tencent.smtt.sdk.WebView x5WebView) {
-        GrowingAutotracker.get().bridgeWebView(x5WebView);
-    }
-
-    @Override
     public void bridgeForUcWebView(com.uc.webview.export.WebView ucWebView) {
         GrowingAutotracker.get().bridgeWebView(ucWebView);
     }
