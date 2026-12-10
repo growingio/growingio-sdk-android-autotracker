@@ -31,6 +31,7 @@ public class EventDatabase {
     public static final int DATABASE_OP_OUTDATED = 4;
     public static final int DATABASE_OP_QUERY_DELETE = 5;
     public static final int DATABASE_OP_CLEAR = 6;
+    public static final int DATABASE_OP_CONFIRM_PENDING_EVENTS = 7;
 
     private int dbOp;
     private List<GEvent> events;
@@ -98,6 +99,12 @@ public class EventDatabase {
         ed.dbOp = DATABASE_OP_QUERY;
         ed.policy = policy;
         ed.limit = limit;
+        return ed;
+    }
+
+    public static EventDatabase confirmPendingEvents() {
+        EventDatabase ed = new EventDatabase();
+        ed.dbOp = DATABASE_OP_CONFIRM_PENDING_EVENTS;
         return ed;
     }
 

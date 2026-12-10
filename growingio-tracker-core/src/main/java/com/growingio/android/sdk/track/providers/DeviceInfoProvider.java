@@ -223,7 +223,7 @@ public class DeviceInfoProvider implements TrackerLifecycleProvider {
         return mFirebaseId;
     }
 
-    public String getDeviceId() {
+    public synchronized String getDeviceId() {
         if (TextUtils.isEmpty(mDeviceId)) {
             mDeviceId = persistentDataProvider.getDeviceId();
             if (TextUtils.isEmpty(mDeviceId)) {

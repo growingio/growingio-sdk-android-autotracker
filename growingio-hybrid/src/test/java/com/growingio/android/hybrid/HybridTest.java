@@ -35,6 +35,7 @@ import com.growingio.android.sdk.track.events.VisitorAttributesEvent;
 import com.growingio.android.sdk.track.listener.Callback;
 import com.growingio.android.sdk.track.providers.ConfigurationProvider;
 import com.growingio.android.sdk.track.providers.EventBuilderProvider;
+import com.growingio.android.sdk.track.providers.ForceLoginProvider;
 import com.growingio.android.sdk.track.providers.TrackerLifecycleProviderFactory;
 import com.growingio.android.sdk.track.providers.UserInfoProvider;
 
@@ -210,6 +211,26 @@ public class HybridTest {
         Truth.assertThat(noMapping.has("userKey")).isFalse();
         webInterface.clearNativeUserIdAndUserKey();
         Uninterruptibles.sleepUninterruptibly(1, TimeUnit.SECONDS);
+
+        configurationProvider.core().setForceLogin(true);
+        ForceLoginProvider forceLoginProvider = context.getProvider(ForceLoginProvider.class);
+        Truth.assertThat(forceLoginProvider.identify("previous-visitor")).isTrue();
+        forceLoginProvider.setup(context);
+        JSONObject locked = niceParse(webInterface.getNativeIdentity());
+        Truth.assertThat(locked.optString("deviceId")).isEqualTo("previous-visitor");
+        Truth.assertThat(locked.optBoolean("dataCollectionEnabled", true)).isFalse();
+
+        Truth.assertThat(forceLoginProvider.identify("visitor-hybrid")).isTrue();
+        JSONObject unlocked = niceParse(webInterface.getNativeIdentity());
+        Truth.assertThat(unlocked.optString("deviceId")).isEqualTo("visitor-hybrid");
+        Truth.assertThat(unlocked.optBoolean("dataCollectionEnabled", false)).isTrue();
+
+        configurationProvider.core().setDataCollectionEnabled(false);
+        Truth.assertThat(niceParse(webInterface.getNativeIdentity()).optBoolean("dataCollectionEnabled", true)).isFalse();
+        configurationProvider.core().setDataCollectionEnabled(true);
+        context.getSharedPreferences("growing3_force_login", android.content.Context.MODE_PRIVATE).edit().clear().commit();
+        forceLoginProvider.setup(context);
+        configurationProvider.core().setForceLogin(false);
         webInterface.onDomChanged();
 
         Robolectric.flushForegroundThreadScheduler();

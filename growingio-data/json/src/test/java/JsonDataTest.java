@@ -88,4 +88,28 @@ public class JsonDataTest {
 
     }
 
+    @Test
+    public void malformedPendingEventDoesNotBlockBatch() throws JSONException {
+        ArrayList<byte[]> arrayList = new ArrayList<>();
+        arrayList.add("{broken}".getBytes());
+        arrayList.add(cachedJson("pending", "generated-device"));
+
+        EventFormatData eventData = EventFormatData.merge(arrayList);
+        EventByteArray data = new JsonDataFetcher(eventData).executeData();
+
+        String body = new String(data.getBodyData());
+        Truth.assertThat(body).startsWith("[{broken},");
+        JSONObject pending = new JSONObject(body.substring("[{broken},".length(), body.length() - 1));
+        Truth.assertThat(pending.getString("deviceId")).isEqualTo("generated-device");
+    }
+
+    private byte[] cachedJson(String eventName, String deviceId) throws JSONException {
+        CustomEvent customEvent = new CustomEvent.Builder()
+                .setEventName(eventName)
+                .build();
+        JSONObject cachedJson = EventBuilderProvider.toJson(customEvent);
+        cachedJson.put("deviceId", deviceId);
+        return cachedJson.toString().getBytes();
+    }
+
 }

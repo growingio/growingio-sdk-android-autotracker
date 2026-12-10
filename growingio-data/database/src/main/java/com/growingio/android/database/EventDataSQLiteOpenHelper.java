@@ -17,25 +17,60 @@ package com.growingio.android.database;
 
 import android.content.Context;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteException;
 import android.database.sqlite.SQLiteOpenHelper;
+
+import com.growingio.android.sdk.track.log.Logger;
 
 public class EventDataSQLiteOpenHelper extends SQLiteOpenHelper {
 
+    private static final String TAG = "EventDataSQLiteOpenHelper";
+    // 保持为 1：onUpgrade 会删表重建，且老版本 SDK 无法打开更高版本的数据库；新增列在 onOpen 中补充
     private static final int DATABASE_VERSION = 1;
     private static final String DATABASE_NAME = "growingio.db";
-
 
     EventDataSQLiteOpenHelper(Context context, String databaseName) {
         super(context, databaseName, null, DATABASE_VERSION);
     }
 
-    EventDataSQLiteOpenHelper(Context context) {
+    public EventDataSQLiteOpenHelper(Context context) {
         super(context, DATABASE_NAME, null, DATABASE_VERSION);
     }
 
     @Override
     public void onCreate(SQLiteDatabase db) {
         db.execSQL(EventDataTable.CREATE_TABLE_EVENTS);
+        tryEnsureForceLoginPendingIndex(db);
+    }
+
+    @Override
+    public void onOpen(SQLiteDatabase db) {
+        super.onOpen(db);
+        if (db.isReadOnly()) {
+            if (!EventDataTable.hasForceLoginPendingColumn(db)) {
+                throw new SQLiteException("force login pending column is missing on read-only database");
+            }
+            return;
+        }
+        // 不吞掉补列异常：补列失败时 SQLiteOpenHelper 不会缓存连接，下次任意读写（含未 identify 阶段写入）会重走 onOpen 自愈
+        ensureForceLoginPendingColumn(db);
+        tryEnsureForceLoginPendingIndex(db);
+    }
+
+    private void tryEnsureForceLoginPendingIndex(SQLiteDatabase db) {
+        try {
+            ensureForceLoginPendingIndex(db);
+        } catch (Exception e) {
+            Logger.w(TAG, e, "failed to create force login pending index");
+        }
+    }
+
+    protected void ensureForceLoginPendingColumn(SQLiteDatabase db) {
+        EventDataTable.ensureForceLoginPendingColumn(db);
+    }
+
+    protected void ensureForceLoginPendingIndex(SQLiteDatabase db) {
+        EventDataTable.ensureForceLoginPendingIndex(db);
     }
 
     @Override

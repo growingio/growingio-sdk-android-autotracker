@@ -38,6 +38,7 @@ import com.growingio.android.sdk.track.middleware.hybrid.HybridBridge;
 import com.growingio.android.sdk.track.providers.ConfigurationProvider;
 import com.growingio.android.sdk.track.providers.DeepLinkProvider;
 import com.growingio.android.sdk.track.providers.EventSenderProvider;
+import com.growingio.android.sdk.track.providers.ForceLoginProvider;
 import com.growingio.android.sdk.track.providers.TrackerLifecycleProvider;
 import com.growingio.android.sdk.track.providers.TrackerLifecycleProviderFactory;
 import com.growingio.android.sdk.track.providers.SessionProvider;
@@ -262,9 +263,24 @@ public class Tracker {
         TrackEventGenerator.generateVisitorAttributesEvent(new HashMap<>(attributes));
     }
 
+    /**
+     * Sets the visitor ID for this launch when force login is enabled.
+     * The first valid call in each launch updates the in-memory identity before returning;
+     * pending event confirmation and upload run on the SDK thread.
+     */
+    public void identify(final String deviceId) {
+        if (!isInited) return;
+        ForceLoginProvider forceLoginProvider = trackerContext.getProvider(ForceLoginProvider.class);
+        if (forceLoginProvider.identify(deviceId)) {
+            EventSenderProvider sender = trackerContext.getProvider(EventSenderProvider.class);
+            TrackMainThread.trackMain().postActionToTrackMain(sender::onIdentify);
+        }
+    }
+
     public String getDeviceId() {
         if (!isInited) return "UNKNOWN";
-        return trackerContext.getDeviceInfoProvider().getDeviceId();
+        ForceLoginProvider forceLoginProvider = trackerContext.getProvider(ForceLoginProvider.class);
+        return forceLoginProvider.currentDeviceId();
     }
 
     public void setDataCollectionEnabled(boolean enabled) {
