@@ -53,6 +53,10 @@ public class JsonDataFetcher implements FormatDataFetcher<EventByteArray> {
             } else if (eventData.getEventOp() == EventFormatData.DATA_FORMAT_MERGE) {
                 assertCondition(eventData.getEvents() != null, "leak necessary events");
                 return merge(eventData.getEvents());
+            } else if (eventData.getEventOp() == EventFormatData.DATA_REPLACE_DEVICE_ID) {
+                String updated = EventBuilderProvider.replaceJsonDeviceId(
+                        new String(eventData.getStoredEvent()), eventData.getPendingDeviceIdReplacement());
+                return new EventByteArray(updated == null ? null : updated.getBytes());
             }
             return new EventByteArray(null);
         } catch (IllegalArgumentException e) {

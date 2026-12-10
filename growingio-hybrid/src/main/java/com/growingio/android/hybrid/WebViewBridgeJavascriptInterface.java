@@ -21,7 +21,7 @@ import android.webkit.JavascriptInterface;
 import com.growingio.android.sdk.TrackerContext;
 import com.growingio.android.sdk.track.log.Logger;
 import com.growingio.android.sdk.track.providers.ConfigurationProvider;
-import com.growingio.android.sdk.track.providers.DeviceInfoProvider;
+import com.growingio.android.sdk.track.providers.ForceLoginProvider;
 import com.growingio.android.sdk.track.providers.PersistentDataProvider;
 import com.growingio.android.sdk.track.providers.UserInfoProvider;
 
@@ -37,7 +37,7 @@ class WebViewBridgeJavascriptInterface {
 
     private final HybridBridgeProvider mHybridBridgeProvider;
     private final UserInfoProvider mUserInfoProvider;
-    private final DeviceInfoProvider mDeviceInfoProvider;
+    private final ForceLoginProvider mForceLoginProvider;
     private final PersistentDataProvider mPersistentDataProvider;
     private final ConfigurationProvider mConfigurationProvider;
 
@@ -47,7 +47,7 @@ class WebViewBridgeJavascriptInterface {
         mConfiguration = configuration;
         this.mHybridBridgeProvider = hybridBridgeProvider;
         mUserInfoProvider = context.getUserInfoProvider();
-        mDeviceInfoProvider = context.getDeviceInfoProvider();
+        mForceLoginProvider = context.getProvider(ForceLoginProvider.class);
         mPersistentDataProvider = context.getProvider(PersistentDataProvider.class);
         mConfigurationProvider = context.getConfigurationProvider();
         mNativeBridge = new NativeBridge(mUserInfoProvider);
@@ -66,7 +66,9 @@ class WebViewBridgeJavascriptInterface {
         Logger.d(TAG, "getNativeIdentity");
         JSONObject identity = new JSONObject();
         try {
-            identity.put("deviceId", mDeviceInfoProvider.getDeviceId());
+            // 先读解锁状态再读有效设备 ID：解锁在单次启动内单调不可逆，保证 canSend 为 true 时必读到本次 identify 的 ID
+            boolean canSend = mForceLoginProvider.canSend();
+            identity.put("deviceId", mForceLoginProvider.currentDeviceId());
             String userId = mUserInfoProvider.getLoginUserId();
             if (!TextUtils.isEmpty(userId)) {
                 identity.put("userId", userId);
@@ -77,8 +79,9 @@ class WebViewBridgeJavascriptInterface {
                 identity.put("userKey", userKey);
             }
             identity.put("isNewDevice", mPersistentDataProvider.isNewDevice());
-            // 数据采集开关状态下发给内嵌页：关闭时 Web 侧不应以原生身份发起 AB 请求
-            identity.put("dataCollectionEnabled", mConfigurationProvider.core().isDataCollectionEnabled());
+            // 打通场景下内嵌页的分流请求由 Web SDK 自己发起，原生拦不住，因此把采集开关与强制登录解锁状态一并下发，
+            // 由 Web SDK 在关闭采集或强制登录未 identify 时跳过分流请求；身份字段仍照常返回，避免未适配该字段的 Web SDK 回落自身身份
+            identity.put("dataCollectionEnabled", mConfigurationProvider.core().isDataCollectionEnabled() && canSend);
         } catch (JSONException e) {
             Logger.e(TAG, e.getMessage(), e);
         }
