@@ -8,7 +8,7 @@ android {
 	compileSdk libs.getVersions().getCompileSdk().get().toInteger()
 	defaultConfig {
 		minSdk libs.getVersions().getMinSdk().get().toInteger()
-		versionName libs.versions.growingio.get()
+		versionName rootProject.sdkVersion
 		versionCode libs.versions.growingioCode.get().toInteger()
 	}
 
