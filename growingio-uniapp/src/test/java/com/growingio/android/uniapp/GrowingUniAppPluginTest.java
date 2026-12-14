@@ -499,10 +499,15 @@ public class GrowingUniAppPluginTest {
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, "{\"messageType\":\"dispatchEvent\",\"data\":\"{broken\"}");
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, "{\"messageType\":\"dispatchEvent\",\"data\":123}");
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", "{\"eventType\":\"VISITOR_ATTRIBUTES\",\"attributes\":{\"a\":\"b\"}}"));
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", "{\"eventType\":\"PAGE\"}"));
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", "{\"eventType\":\"CUSTOM\"}"));
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", "{\"eventType\":\"VIEW_CLICK\",\"path\":\"/p\"}"));
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", "{\"eventType\":\"VIEW_CHANGE\",\"xpath\":\"/x\"}"));
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", "{\"eventType\":\"LOGIN_USER_ATTRIBUTES\"}"));
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserId", ""));
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserIdAndUserKey", "{broken"));
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserIdAndUserKey", "{\"userId\":123}"));
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserIdAndUserKey", "{\"userId\":\"\"}"));
 
         // Cyclic map must not cause StackOverflowError
         Map<String, Object> cyclic = new HashMap<>();
@@ -514,6 +519,30 @@ public class GrowingUniAppPluginTest {
 
         Truth.assertThat(capturedEvents).isEmpty();
         Truth.assertThat(context.getUserInfoProvider().getLoginUserId()).isEmpty();
+    }
+
+    @Test
+    public void defaultsProtocolTypeAndIgnoresEmptyUserId() throws Exception {
+        GrowingUniAppPlugin.configure(Collections.singletonMap(APP_ID_ALLOWED, true));
+
+        JSONObject pageNoProtocol = new JSONObject();
+        pageNoProtocol.put("eventType", AutotrackEventType.PAGE);
+        pageNoProtocol.put("timestamp", 1700000000111L);
+        pageNoProtocol.put("path", "/pages/default-protocol");
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", pageNoProtocol.toString()));
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserId", "keep-user"));
+        drainTrackMainThread();
+
+        Truth.assertThat(capturedEvents).hasSize(1);
+        HybridPageEvent pageEvent = (HybridPageEvent) capturedEvents.get(0);
+        Truth.assertThat(pageEvent.getProtocolType()).isEqualTo("unimp");
+        Truth.assertThat(context.getUserInfoProvider().getLoginUserId()).isEqualTo("keep-user");
+
+        // Empty userId in setNativeUserId must not clear existing userId
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserId", ""));
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserIdAndUserKey", "{\"userId\":\"\",\"userKey\":\"k\"}"));
+        drainTrackMainThread();
+        Truth.assertThat(context.getUserInfoProvider().getLoginUserId()).isEqualTo("keep-user");
     }
 
     private static String envelopeJson(String messageType, String data) throws JSONException {

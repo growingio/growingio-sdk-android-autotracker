@@ -51,6 +51,10 @@ public final class GrowingUniAppPlugin {
     private static final String KEY_DATA = "data";
     private static final String KEY_DOMAIN = "domain";
     private static final String KEY_PAGE_SHOW_TIMESTAMP = "pageShowTimestamp";
+    private static final String KEY_PATH = "path";
+    private static final String KEY_XPATH = "xpath";
+    private static final String KEY_PROTOCOL_TYPE = "protocolType";
+    private static final String DEFAULT_PROTOCOL_TYPE = "unimp";
     private static final String KEY_EVENT_NAME = "eventName";
     private static final String KEY_ATTRIBUTES = "attributes";
     private static final String KEY_USER_ID = "userId";
@@ -145,6 +149,14 @@ public final class GrowingUniAppPlugin {
 
         BaseEvent.BaseBuilder<?> builder;
         if (AutotrackEventType.PAGE.equals(eventType)) {
+            String path = extractOptionalString(eventJson, KEY_PATH);
+            if (path == null || path.isEmpty()) {
+                return;
+            }
+            String protocolType = extractOptionalString(eventJson, KEY_PROTOCOL_TYPE);
+            if (protocolType == null || protocolType.isEmpty()) {
+                eventJson.put(KEY_PROTOCOL_TYPE, DEFAULT_PROTOCOL_TYPE);
+            }
             builder = new HybridPageEvent.Builder();
         } else if (TrackEventType.CUSTOM.equals(eventType)) {
             String eventName = extractOptionalString(eventJson, KEY_EVENT_NAME);
@@ -153,8 +165,18 @@ public final class GrowingUniAppPlugin {
             }
             builder = new HybridCustomEvent.Builder();
         } else if (AutotrackEventType.VIEW_CLICK.equals(eventType)) {
+            String path = extractOptionalString(eventJson, KEY_PATH);
+            String xpath = extractOptionalString(eventJson, KEY_XPATH);
+            if (path == null || path.isEmpty() || xpath == null || xpath.isEmpty()) {
+                return;
+            }
             builder = new HybridViewElementEvent.Builder(AutotrackEventType.VIEW_CLICK);
         } else if (AutotrackEventType.VIEW_CHANGE.equals(eventType)) {
+            String path = extractOptionalString(eventJson, KEY_PATH);
+            String xpath = extractOptionalString(eventJson, KEY_XPATH);
+            if (path == null || path.isEmpty() || xpath == null || xpath.isEmpty()) {
+                return;
+            }
             builder = new HybridViewElementEvent.Builder(AutotrackEventType.VIEW_CHANGE);
         } else if (TrackEventType.LOGIN_USER_ATTRIBUTES.equals(eventType)) {
             if (!allowIdentityWrite) {
@@ -181,6 +203,9 @@ public final class GrowingUniAppPlugin {
             return;
         }
         final String userId = (String) rawPayload;
+        if (userId.isEmpty()) {
+            return;
+        }
         postIdentityAction(trackerContext, new IdentityAction() {
             @Override
             public void execute(UserInfoProvider userInfoProvider) {
@@ -199,6 +224,9 @@ public final class GrowingUniAppPlugin {
             return;
         }
         final String userId = (String) rawUserId;
+        if (userId.isEmpty()) {
+            return;
+        }
 
         Object rawUserKey = payload.opt(KEY_USER_KEY);
         final String userKey;
