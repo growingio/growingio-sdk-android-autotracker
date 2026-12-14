@@ -15,6 +15,7 @@ on:
             - growingio-abtest
             - growingio-apm
             - growingio-flutter
+            - growingio-uniapp
             - growingio-compose
             - growingio-data:protobuf
             - growingio-data:json

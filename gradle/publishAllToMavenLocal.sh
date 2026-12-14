@@ -18,6 +18,7 @@
 && ./gradlew :growingio-webservice:circler:publishMavenPublicationToMavenLocal \
 && ./gradlew :growingio-apm:publishMavenPublicationToMavenLocal \
 && ./gradlew :growingio-flutter:publishMavenPublicationToMavenLocal \
+&& ./gradlew :growingio-uniapp:publishMavenPublicationToMavenLocal \
 && ./gradlew :growingio-compose:publishMavenPublicationToMavenLocal \
 && ./gradlew :growingio-tools:platform:publishMavenPublicationToMavenLocal \
 && ./gradlew :growingio-tools:oaid:publishMavenPublicationToMavenLocal \
