@@ -65,4 +65,5 @@ include ':gio-sdk:autotracker-saas'
 
 include ':growingio-sdk-bom'
 include ':growingio-flutter'
+include ':growingio-uniapp'
 
