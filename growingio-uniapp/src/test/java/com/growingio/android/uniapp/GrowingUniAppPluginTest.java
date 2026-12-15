@@ -313,7 +313,7 @@ public class GrowingUniAppPluginTest {
         page.put("query", "from=banner");
         page.put("title", "Home Page");
         page.put("referralPage", "/pages/splash");
-        page.put("protocolType", "unimp");
+        page.put("protocolType", "https");
 
         // 2. CUSTOM (with path/query/attributes)
         JSONObject customWithPage = new JSONObject();
@@ -381,7 +381,7 @@ public class GrowingUniAppPluginTest {
         Truth.assertThat(builtPage.getQuery()).isEqualTo("from=banner");
         Truth.assertThat(builtPage.getTitle()).isEqualTo("Home Page");
         Truth.assertThat(builtPage.getReferralPage()).isEqualTo("/pages/splash");
-        Truth.assertThat(builtPage.getProtocolType()).isEqualTo("unimp");
+        Truth.assertThat(builtPage.getProtocolType()).isEqualTo("https");
         Truth.assertThat(builtPage.getTimestamp()).isEqualTo(1700000001000L);
 
         // Verify CUSTOM (with page)
@@ -522,20 +522,20 @@ public class GrowingUniAppPluginTest {
     }
 
     @Test
-    public void defaultsProtocolTypeAndIgnoresEmptyUserId() throws Exception {
+    public void leavesProtocolTypeEmptyWhenOmittedAndIgnoresEmptyUserId() throws Exception {
         GrowingUniAppPlugin.configure(Collections.singletonMap(APP_ID_ALLOWED, true));
 
         JSONObject pageNoProtocol = new JSONObject();
         pageNoProtocol.put("eventType", AutotrackEventType.PAGE);
         pageNoProtocol.put("timestamp", 1700000000111L);
-        pageNoProtocol.put("path", "/pages/default-protocol");
+        pageNoProtocol.put("path", "/pages/no-protocol");
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", pageNoProtocol.toString()));
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserId", "keep-user"));
         drainTrackMainThread();
 
         Truth.assertThat(capturedEvents).hasSize(1);
         HybridPageEvent pageEvent = (HybridPageEvent) capturedEvents.get(0);
-        Truth.assertThat(pageEvent.getProtocolType()).isEqualTo("unimp");
+        Truth.assertThat(pageEvent.getProtocolType()).isEmpty();
         Truth.assertThat(context.getUserInfoProvider().getLoginUserId()).isEqualTo("keep-user");
 
         // Empty userId in setNativeUserId must not clear existing userId
@@ -543,6 +543,130 @@ public class GrowingUniAppPluginTest {
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserIdAndUserKey", "{\"userId\":\"\",\"userKey\":\"k\"}"));
         drainTrackMainThread();
         Truth.assertThat(context.getUserInfoProvider().getLoginUserId()).isEqualTo("keep-user");
+    }
+
+    @Test
+    public void convertsArraysInMapPayloadToJsonArrays() {
+        GrowingUniAppPlugin.configure(Collections.singletonMap(APP_ID_ALLOWED, true));
+
+        Map<String, Object> attrs = new HashMap<>();
+        attrs.put("tags", new String[]{"a", "b"});
+        attrs.put("scores", new int[]{1, 2, 3});
+        attrs.put("nested", new Object[]{new String[]{"x"}, 42});
+
+        Map<String, Object> eventMap = new HashMap<>();
+        eventMap.put("eventType", TrackEventType.CUSTOM);
+        eventMap.put("timestamp", 1700000030000L);
+        eventMap.put("eventName", "array_custom");
+        eventMap.put("attributes", attrs);
+
+        Map<String, Object> envelope = new HashMap<>();
+        envelope.put("messageType", "dispatchEvent");
+        envelope.put("data", eventMap);
+
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelope);
+
+        // Cyclic Object[] must not cause StackOverflowError
+        Object[] cyclicArray = new Object[1];
+        cyclicArray[0] = cyclicArray;
+        Map<String, Object> cyclicAttrs = new HashMap<>();
+        cyclicAttrs.put("loop", cyclicArray);
+        Map<String, Object> cyclicEvent = new HashMap<>();
+        cyclicEvent.put("eventType", TrackEventType.CUSTOM);
+        cyclicEvent.put("eventName", "cyclic_array_custom");
+        cyclicEvent.put("attributes", cyclicAttrs);
+        Map<String, Object> cyclicEnvelope = new HashMap<>();
+        cyclicEnvelope.put("messageType", "dispatchEvent");
+        cyclicEnvelope.put("data", cyclicEvent);
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, cyclicEnvelope);
+
+        drainTrackMainThread();
+
+        Truth.assertThat(capturedEvents).hasSize(1);
+        HybridCustomEvent customEvent = (HybridCustomEvent) capturedEvents.get(0);
+        Truth.assertThat(customEvent.getAttributes().get("tags")).isEqualTo("[\"a\",\"b\"]");
+        Truth.assertThat(customEvent.getAttributes().get("scores")).isEqualTo("[1,2,3]");
+        Truth.assertThat(customEvent.getAttributes().get("nested")).isEqualTo("[[\"x\"],42]");
+    }
+
+    @Test
+    public void handlesUnregisteredModuleGracefully() throws Exception {
+        // Shut down tracker with registered module and start a fresh one without UniAppLibraryGioModule
+        tracker.shutdown();
+        Truth.assertThat(UniAppPluginProvider.get().getTrackerContext()).isNull();
+
+        CoreConfiguration coreConfig = new CoreConfiguration("UniAppTest", "growingio://uniapp")
+                .setDataSourceId("test-datasource")
+                .setDataCollectionEnabled(true)
+                .setIdMappingEnabled(false);
+        TrackerLifecycleProviderFactory.create().createConfigurationProviderWithConfig(coreConfig, new HashMap<>());
+        tracker = new Tracker(application);
+        context = tracker.getContext();
+        drainTrackMainThread();
+        capturedEvents.clear();
+        context.getEventBuilderProvider().addEventBuildInterceptor(new EventBuildInterceptor() {
+            @Override
+            public void eventWillBuild(BaseEvent.BaseBuilder<?> eventBuilder) {
+            }
+
+            @Override
+            public void eventDidBuild(GEvent event) {
+                if (event instanceof BaseEvent) {
+                    capturedEvents.add((BaseEvent) event);
+                }
+            }
+        });
+
+        GrowingUniAppPlugin.configure(Collections.singletonMap(APP_ID_ALLOWED, true));
+        Truth.assertThat(UniAppPluginProvider.get().getTrackerContext()).isNull();
+
+        // Events still dispatch; identity operations are safely skipped
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", pageEventJson("/pages/unregistered").toString()));
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserId", "skipped-user"));
+        drainTrackMainThread();
+
+        Truth.assertThat(capturedEvents).hasSize(1);
+        Truth.assertThat(((HybridPageEvent) capturedEvents.get(0)).getPath()).isEqualTo("/pages/unregistered");
+        Truth.assertThat(context.getUserInfoProvider().getLoginUserId()).isEmpty();
+
+        // Data collection disabled still blocks events via TrackMainThread
+        capturedEvents.clear();
+        context.getConfigurationProvider().core().setDataCollectionEnabled(false);
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", pageEventJson("/pages/disabled").toString()));
+        drainTrackMainThread();
+        Truth.assertThat(capturedEvents).isEmpty();
+    }
+
+    @Test
+    public void dropsOversizedStringPayload() throws Exception {
+        GrowingUniAppPlugin.configure(Collections.singletonMap(APP_ID_ALLOWED, true));
+
+        StringBuilder bigValue = new StringBuilder(GrowingUniAppPlugin.MAX_PAYLOAD_LENGTH + 32);
+        for (int i = 0; i < GrowingUniAppPlugin.MAX_PAYLOAD_LENGTH + 32; i++) {
+            bigValue.append('a');
+        }
+        JSONObject bigAttrs = new JSONObject();
+        bigAttrs.put("blob", bigValue.toString());
+        JSONObject bigEvent = new JSONObject();
+        bigEvent.put("eventType", TrackEventType.CUSTOM);
+        bigEvent.put("eventName", "oversized_event");
+        bigEvent.put("attributes", bigAttrs);
+
+        // Oversized envelope string
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", bigEvent.toString()));
+        // Normal envelope (Map) with oversized event JSON string
+        Map<String, Object> mapEnvelope = new HashMap<>();
+        mapEnvelope.put("messageType", "dispatchEvent");
+        mapEnvelope.put("data", bigEvent.toString());
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, mapEnvelope);
+        // Normal envelope (Map) with oversized JSONObject event
+        Map<String, Object> jsonObjEnvelope = new HashMap<>();
+        jsonObjEnvelope.put("messageType", "dispatchEvent");
+        jsonObjEnvelope.put("data", bigEvent);
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, jsonObjEnvelope);
+
+        drainTrackMainThread();
+        Truth.assertThat(capturedEvents).isEmpty();
     }
 
     private static String envelopeJson(String messageType, String data) throws JSONException {
@@ -557,7 +681,6 @@ public class GrowingUniAppPluginTest {
         event.put("eventType", AutotrackEventType.PAGE);
         event.put("timestamp", 1700000000000L);
         event.put("path", path);
-        event.put("protocolType", "unimp");
         return event;
     }
 

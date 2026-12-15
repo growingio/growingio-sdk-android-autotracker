@@ -34,6 +34,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -53,8 +54,6 @@ public final class GrowingUniAppPlugin {
     private static final String KEY_PAGE_SHOW_TIMESTAMP = "pageShowTimestamp";
     private static final String KEY_PATH = "path";
     private static final String KEY_XPATH = "xpath";
-    private static final String KEY_PROTOCOL_TYPE = "protocolType";
-    private static final String DEFAULT_PROTOCOL_TYPE = "unimp";
     private static final String KEY_EVENT_NAME = "eventName";
     private static final String KEY_ATTRIBUTES = "attributes";
     private static final String KEY_USER_ID = "userId";
@@ -66,6 +65,7 @@ public final class GrowingUniAppPlugin {
     private static final String MSG_CLEAR_NATIVE_USER_ID = "clearNativeUserId";
 
     private static final int MAX_NESTED_DEPTH = 8;
+    static final int MAX_PAYLOAD_LENGTH = 256 * 1024;
 
     private static volatile Map<String, Boolean> sPermissions = Collections.emptyMap();
 
@@ -93,25 +93,31 @@ public final class GrowingUniAppPlugin {
                 return;
             }
             if (appId == null || appId.isEmpty()) {
+                Logger.w(TAG, "Dropped UniMP bridge event: appId is empty.");
                 return;
             }
             Boolean allowIdentityWrite = sPermissions.get(appId);
             if (allowIdentityWrite == null) {
+                Logger.w(TAG, "Dropped UniMP bridge event for appId=" + appId + ": not in whitelist (call GrowingUniAppPlugin.configure first).");
                 return;
             }
             if (!TrackerContext.initializedSuccessfully()) {
+                Logger.w(TAG, "Dropped UniMP bridge event for appId=" + appId + ": GrowingIO SDK is not initialized.");
                 return;
             }
             TrackerContext trackerContext = UniAppPluginProvider.get().getTrackerContext();
             if (trackerContext != null && !isDataCollectionEnabled(trackerContext)) {
+                Logger.d(TAG, "Dropped UniMP bridge event for appId=" + appId + ": data collection is disabled.");
                 return;
             }
             JSONObject envelope = toJsonObject(data, false);
             if (envelope == null) {
+                Logger.w(TAG, "Dropped UniMP bridge event for appId=" + appId + ": invalid or oversized envelope.");
                 return;
             }
             String messageType = extractOptionalString(envelope, KEY_MESSAGE_TYPE);
             if (messageType == null || messageType.isEmpty()) {
+                Logger.w(TAG, "Dropped UniMP bridge event for appId=" + appId + ": missing messageType.");
                 return;
             }
             Object rawPayload = envelope.opt(KEY_DATA);
@@ -120,15 +126,23 @@ public final class GrowingUniAppPlugin {
             } else if (MSG_SET_NATIVE_USER_ID.equals(messageType)) {
                 if (allowIdentityWrite) {
                     handleSetNativeUserId(trackerContext, rawPayload);
+                } else {
+                    Logger.w(TAG, "Blocked " + messageType + " for appId=" + appId + ": allowIdentityWrite is false.");
                 }
             } else if (MSG_SET_NATIVE_USER_ID_AND_USER_KEY.equals(messageType)) {
                 if (allowIdentityWrite) {
                     handleSetNativeUserIdAndUserKey(trackerContext, rawPayload);
+                } else {
+                    Logger.w(TAG, "Blocked " + messageType + " for appId=" + appId + ": allowIdentityWrite is false.");
                 }
             } else if (MSG_CLEAR_NATIVE_USER_ID.equals(messageType)) {
                 if (allowIdentityWrite) {
                     handleClearNativeUserId(trackerContext);
+                } else {
+                    Logger.w(TAG, "Blocked " + messageType + " for appId=" + appId + ": allowIdentityWrite is false.");
                 }
+            } else {
+                Logger.w(TAG, "Ignored unsupported UniMP messageType=" + messageType + " for appId=" + appId);
             }
         } catch (Throwable t) {
             Logger.e(TAG, "Failed to handle UniMP event", t);
@@ -138,12 +152,14 @@ public final class GrowingUniAppPlugin {
     private static void handleDispatchEvent(String appId, boolean allowIdentityWrite, Object rawPayload) throws JSONException {
         JSONObject eventJson = toJsonObject(rawPayload, true);
         if (eventJson == null) {
+            Logger.w(TAG, "Dropped UniMP dispatchEvent for appId=" + appId + ": invalid or oversized payload.");
             return;
         }
         sanitizeNullValues(eventJson);
 
         String eventType = extractOptionalString(eventJson, BaseEvent.EVENT_TYPE);
         if (eventType == null || eventType.isEmpty()) {
+            Logger.w(TAG, "Dropped UniMP dispatchEvent for appId=" + appId + ": missing eventType.");
             return;
         }
 
@@ -151,16 +167,14 @@ public final class GrowingUniAppPlugin {
         if (AutotrackEventType.PAGE.equals(eventType)) {
             String path = extractOptionalString(eventJson, KEY_PATH);
             if (path == null || path.isEmpty()) {
+                Logger.w(TAG, "Dropped UniMP PAGE event for appId=" + appId + ": missing path.");
                 return;
-            }
-            String protocolType = extractOptionalString(eventJson, KEY_PROTOCOL_TYPE);
-            if (protocolType == null || protocolType.isEmpty()) {
-                eventJson.put(KEY_PROTOCOL_TYPE, DEFAULT_PROTOCOL_TYPE);
             }
             builder = new HybridPageEvent.Builder();
         } else if (TrackEventType.CUSTOM.equals(eventType)) {
             String eventName = extractOptionalString(eventJson, KEY_EVENT_NAME);
             if (eventName == null || eventName.isEmpty()) {
+                Logger.w(TAG, "Dropped UniMP CUSTOM event for appId=" + appId + ": missing eventName.");
                 return;
             }
             builder = new HybridCustomEvent.Builder();
@@ -168,6 +182,7 @@ public final class GrowingUniAppPlugin {
             String path = extractOptionalString(eventJson, KEY_PATH);
             String xpath = extractOptionalString(eventJson, KEY_XPATH);
             if (path == null || path.isEmpty() || xpath == null || xpath.isEmpty()) {
+                Logger.w(TAG, "Dropped UniMP VIEW_CLICK event for appId=" + appId + ": missing path or xpath.");
                 return;
             }
             builder = new HybridViewElementEvent.Builder(AutotrackEventType.VIEW_CLICK);
@@ -175,19 +190,23 @@ public final class GrowingUniAppPlugin {
             String path = extractOptionalString(eventJson, KEY_PATH);
             String xpath = extractOptionalString(eventJson, KEY_XPATH);
             if (path == null || path.isEmpty() || xpath == null || xpath.isEmpty()) {
+                Logger.w(TAG, "Dropped UniMP VIEW_CHANGE event for appId=" + appId + ": missing path or xpath.");
                 return;
             }
             builder = new HybridViewElementEvent.Builder(AutotrackEventType.VIEW_CHANGE);
         } else if (TrackEventType.LOGIN_USER_ATTRIBUTES.equals(eventType)) {
             if (!allowIdentityWrite) {
+                Logger.w(TAG, "Blocked UniMP LOGIN_USER_ATTRIBUTES for appId=" + appId + ": allowIdentityWrite is false.");
                 return;
             }
             JSONObject attributes = eventJson.optJSONObject(KEY_ATTRIBUTES);
             if (attributes == null || attributes.length() == 0) {
+                Logger.w(TAG, "Dropped UniMP LOGIN_USER_ATTRIBUTES for appId=" + appId + ": empty attributes.");
                 return;
             }
             builder = new LoginUserAttributesEvent.Builder();
         } else {
+            Logger.w(TAG, "Ignored unsupported UniMP eventType=" + eventType + " for appId=" + appId);
             return;
         }
 
@@ -200,10 +219,12 @@ public final class GrowingUniAppPlugin {
 
     private static void handleSetNativeUserId(TrackerContext trackerContext, Object rawPayload) {
         if (!(rawPayload instanceof String)) {
+            Logger.w(TAG, "Dropped setNativeUserId: payload is not a String.");
             return;
         }
         final String userId = (String) rawPayload;
         if (userId.isEmpty()) {
+            Logger.w(TAG, "Dropped setNativeUserId: userId is empty.");
             return;
         }
         postIdentityAction(trackerContext, new IdentityAction() {
@@ -217,14 +238,17 @@ public final class GrowingUniAppPlugin {
     private static void handleSetNativeUserIdAndUserKey(TrackerContext trackerContext, Object rawPayload) throws JSONException {
         JSONObject payload = toJsonObject(rawPayload, false);
         if (payload == null) {
+            Logger.w(TAG, "Dropped setNativeUserIdAndUserKey: invalid or oversized payload.");
             return;
         }
         Object rawUserId = payload.opt(KEY_USER_ID);
         if (!(rawUserId instanceof String)) {
+            Logger.w(TAG, "Dropped setNativeUserIdAndUserKey: userId is not a String.");
             return;
         }
         final String userId = (String) rawUserId;
         if (userId.isEmpty()) {
+            Logger.w(TAG, "Dropped setNativeUserIdAndUserKey: userId is empty.");
             return;
         }
 
@@ -236,6 +260,7 @@ public final class GrowingUniAppPlugin {
             String keyStr = (String) rawUserKey;
             userKey = keyStr.isEmpty() ? null : keyStr;
         } else {
+            Logger.w(TAG, "Dropped setNativeUserIdAndUserKey: userKey is not a String.");
             return;
         }
 
@@ -290,10 +315,21 @@ public final class GrowingUniAppPlugin {
             return null;
         }
         if (data instanceof JSONObject) {
-            return copyIfJsonObject ? new JSONObject(data.toString()) : (JSONObject) data;
+            if (!copyIfJsonObject) {
+                return (JSONObject) data;
+            }
+            String serialized = data.toString();
+            if (serialized.length() > MAX_PAYLOAD_LENGTH) {
+                return null;
+            }
+            return new JSONObject(serialized);
         }
         if (data instanceof String) {
-            String text = ((String) data).trim();
+            String raw = (String) data;
+            if (raw.length() > MAX_PAYLOAD_LENGTH) {
+                return null;
+            }
+            String text = raw.trim();
             if (text.isEmpty()) {
                 return null;
             }
@@ -341,6 +377,17 @@ public final class GrowingUniAppPlugin {
             JSONArray array = new JSONArray();
             for (Object item : (Collection<?>) value) {
                 array.put(convertValue(item, depth + 1));
+            }
+            return array;
+        }
+        if (value.getClass().isArray()) {
+            if (depth > MAX_NESTED_DEPTH) {
+                throw new JSONException("Max nesting depth exceeded");
+            }
+            int length = Array.getLength(value);
+            JSONArray array = new JSONArray();
+            for (int i = 0; i < length; i++) {
+                array.put(convertValue(Array.get(value, i), depth + 1));
             }
             return array;
         }
