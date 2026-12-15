@@ -18,6 +18,9 @@ package com.growingio.android.uniapp;
 import com.growingio.android.sdk.TrackerContext;
 import com.growingio.android.sdk.track.providers.TrackerLifecycleProvider;
 
+/**
+ * 随 SDK 生命周期持有当前活跃的 {@link TrackerContext}，供 {@link GrowingUniAppPlugin} 访问配置与用户身份。
+ */
 class UniAppPluginProvider implements TrackerLifecycleProvider {
 
     private static class SingleInstance {

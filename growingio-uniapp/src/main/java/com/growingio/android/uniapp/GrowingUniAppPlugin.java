@@ -46,6 +46,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * UniMP 小程序桥接插件，负责白名单鉴权、桥接消息校验与转发至原生 GrowingIO SDK。
+ */
 public final class GrowingUniAppPlugin {
 
     private static final String TAG = "GrowingUniAppPlugin";
@@ -96,11 +99,18 @@ public final class GrowingUniAppPlugin {
     private GrowingUniAppPlugin() {
     }
 
+    /**
+     * 配置允许上报的 UniMP 小程序白名单及身份写入权限。
+     *
+     * @param permissions key 为小程序 appId，value 为是否允许写入原生登录身份与用户属性；
+     *                    传入 null 或空 Map 时清空白名单，拒绝所有小程序消息。
+     */
     public static void configure(Map<String, Boolean> permissions) {
         if (permissions == null || permissions.isEmpty()) {
             sPermissions = Collections.emptyMap();
             return;
         }
+        // 复制为不可变快照并过滤非法 key，避免外部继续修改传入的 Map 影响白名单
         Map<String, Boolean> snapshot = new HashMap<>(permissions.size());
         for (Map.Entry<String, Boolean> entry : permissions.entrySet()) {
             String appId = entry.getKey();
@@ -111,8 +121,18 @@ public final class GrowingUniAppPlugin {
         sPermissions = Collections.unmodifiableMap(snapshot);
     }
 
+    /**
+     * 接收宿主从 DCUniMPSDK 回调转发的小程序桥接事件。
+     * 仅处理事件名为 {@code __gio_unimp_bridge__} 且 appId 命中白名单的消息，
+     * 按 messageType 分发事件上报或原生登录身份操作。
+     *
+     * @param appId 宿主回调提供的可信小程序 appId，用于白名单校验及事件 domain 覆写
+     * @param event 桥接事件名
+     * @param data  桥接消息载荷，支持 JSONObject、JSON 字符串或 Map
+     */
     public static void onUniMPEvent(String appId, String event, Object data) {
         try {
+            // 1. 仅处理约定的桥接事件名，其他宿主事件直接放过
             if (!BRIDGE_EVENT_NAME.equals(event)) {
                 return;
             }
@@ -120,16 +140,19 @@ public final class GrowingUniAppPlugin {
                 Logger.w(TAG, "Dropped UniMP bridge event: appId is empty.");
                 return;
             }
+            // 2. 校验小程序 appId 白名单，未配置直接丢弃；值决定是否允许写入原生登录身份
             Boolean allowIdentityWrite = sPermissions.get(appId);
             if (allowIdentityWrite == null) {
                 Logger.w(TAG, "Dropped UniMP bridge event for appId=" + appId + ": not in whitelist (call GrowingUniAppPlugin.configure first).");
                 return;
             }
+            // 3. 要求原生 SDK 已完成初始化
             if (!TrackerContext.initializedSuccessfully()) {
                 Logger.w(TAG, "Dropped UniMP bridge event for appId=" + appId + ": GrowingIO SDK is not initialized.");
                 return;
             }
             TrackerContext trackerContext = UniAppPluginProvider.get().getTrackerContext();
+            // 4. 解析外层消息信封（仅读取 messageType 与 data，不修改原对象）
             JSONObject envelope = toJsonObject(data, false);
             if (envelope == null) {
                 Logger.w(TAG, "Dropped UniMP bridge event for appId=" + appId + ": invalid or oversized envelope.");
@@ -140,6 +163,7 @@ public final class GrowingUniAppPlugin {
                 Logger.w(TAG, "Dropped UniMP bridge event for appId=" + appId + ": missing messageType.");
                 return;
             }
+            // 5. 按消息类型分发：事件上报受 dataCollectionEnabled 门控；身份操作受 allowIdentityWrite 门控且不受停采影响
             Object rawPayload = envelope.opt(KEY_DATA);
             if (MSG_DISPATCH_EVENT.equals(messageType)) {
                 if (trackerContext != null && !isDataCollectionEnabled(trackerContext)) {
@@ -173,7 +197,12 @@ public final class GrowingUniAppPlugin {
         }
     }
 
+    /**
+     * 解析并校验 dispatchEvent 载荷，构造对应事件 Builder 后投递到采集主线程。
+     * 仅保留白名单内的事件字段，并统一以宿主提供的可信 appId 覆写 domain。
+     */
     private static void handleDispatchEvent(String appId, boolean allowIdentityWrite, Object rawPayload) throws JSONException {
+        // 深拷贝事件载荷，避免后续清理空值、裁剪字段或覆写 domain 时修改调用方对象
         JSONObject eventJson = toJsonObject(rawPayload, true);
         if (eventJson == null) {
             Logger.w(TAG, "Dropped UniMP dispatchEvent for appId=" + appId + ": invalid or oversized payload.");
@@ -187,6 +216,7 @@ public final class GrowingUniAppPlugin {
             return;
         }
 
+        // 按事件类型校验必填字段并选择对应 Builder
         BaseEvent.BaseBuilder<?> builder;
         if (AutotrackEventType.PAGE.equals(eventType)) {
             String path = extractOptionalString(eventJson, KEY_PATH);
@@ -194,6 +224,7 @@ public final class GrowingUniAppPlugin {
                 Logger.w(TAG, "Dropped UniMP PAGE event for appId=" + appId + ": missing path.");
                 return;
             }
+            // 未传 protocolType 时默认回填 "unimp"
             String protocolType = extractOptionalString(eventJson, KEY_PROTOCOL_TYPE);
             if (protocolType == null || protocolType.isEmpty()) {
                 eventJson.put(KEY_PROTOCOL_TYPE, DEFAULT_PROTOCOL_TYPE);
@@ -238,9 +269,11 @@ public final class GrowingUniAppPlugin {
             return;
         }
 
+        // 仅保留白名单字段，并强制使用宿主回调的可信 appId 覆写 domain，防止客体伪造
         stripDisallowedEventFields(eventJson);
         eventJson.put(KEY_DOMAIN, appId);
 
+        // 将 JSON 字段注入 Builder 后投递至采集主线程
         EventBuilderProvider.parseFrom(builder, eventJson);
         TrackMainThread.trackMain().postEventToTrackMain(builder);
     }
@@ -250,6 +283,7 @@ public final class GrowingUniAppPlugin {
             Logger.w(TAG, "Dropped setNativeUserId: payload is not a String.");
             return;
         }
+        // 空 userId 直接丢弃；清除登录身份需显式发送 clearNativeUserId 指令
         final String userId = (String) rawPayload;
         if (userId.isEmpty()) {
             Logger.w(TAG, "Dropped setNativeUserId: userId is empty.");
@@ -280,6 +314,7 @@ public final class GrowingUniAppPlugin {
             return;
         }
 
+        // 缺省、null 或空串 userKey 统一归一化为 null，以便清除原有 userKey
         Object rawUserKey = payload.opt(KEY_USER_KEY);
         final String userKey;
         if (rawUserKey == null || rawUserKey == JSONObject.NULL) {
@@ -318,6 +353,7 @@ public final class GrowingUniAppPlugin {
         if (userInfoProvider == null) {
             return;
         }
+        // 切回采集主线程执行身份变更，并在真正执行前二次校验 SDK 初始化状态
         TrackMainThread.trackMain().postActionToTrackMain(new Runnable() {
             @Override
             public void run() {
@@ -338,6 +374,9 @@ public final class GrowingUniAppPlugin {
         return core != null && core.isDataCollectionEnabled();
     }
 
+    /**
+     * 将桥接载荷规范为 JSONObject，并限制序列化长度不超过 {@link #MAX_PAYLOAD_LENGTH}。
+     */
     private static JSONObject toJsonObject(Object data, boolean copyIfJsonObject) throws JSONException {
         if (data == null || data == JSONObject.NULL) {
             return null;
@@ -364,6 +403,7 @@ public final class GrowingUniAppPlugin {
             return new JSONObject(text);
         }
         if (data instanceof Map<?, ?>) {
+            // 通过共享预算数组在递归阶段提前中止超大 Map，避免先构造巨型对象再判长
             int[] remaining = new int[]{MAX_PAYLOAD_LENGTH};
             JSONObject converted = mapToJsonObject((Map<?, ?>) data, 0, remaining);
             if (converted == null || converted.toString().length() > MAX_PAYLOAD_LENGTH) {
@@ -374,6 +414,9 @@ public final class GrowingUniAppPlugin {
         return null;
     }
 
+    /**
+     * 递归转换 Map 为 JSONObject，同时校验嵌套深度与剩余字节预算以防止循环引用或超大载荷。
+     */
     private static JSONObject mapToJsonObject(Map<?, ?> map, int depth, int[] remaining) throws JSONException {
         if (depth > MAX_NESTED_DEPTH) {
             throw new JSONException("Max nesting depth exceeded");
@@ -467,6 +510,9 @@ public final class GrowingUniAppPlugin {
         return text;
     }
 
+    /**
+     * 移除不在 {@link #ALLOWED_EVENT_FIELDS} 白名单中的顶层事件字段。
+     */
     private static void stripDisallowedEventFields(JSONObject eventJson) {
         List<String> keysToRemove = new ArrayList<>();
         Iterator<String> keys = eventJson.keys();
@@ -481,6 +527,9 @@ public final class GrowingUniAppPlugin {
         }
     }
 
+    /**
+     * 清理事件顶层及 attributes 中的 JSON null 字段。
+     */
     private static void sanitizeNullValues(JSONObject jsonObject) {
         List<String> keysToRemove = new ArrayList<>();
         Iterator<String> keys = jsonObject.keys();

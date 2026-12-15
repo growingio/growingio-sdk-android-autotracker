@@ -22,6 +22,9 @@ import com.growingio.sdk.annotation.GIOLibraryModule;
 
 import java.util.Map;
 
+/**
+ * GrowingIO SDK 模块注册入口，用于在初始化阶段绑定 {@link UniAppPluginProvider}。
+ */
 @GIOLibraryModule
 public class UniAppLibraryGioModule extends LibraryGioModule {
 
