@@ -56,6 +56,8 @@ public final class GrowingUniAppPlugin {
     private static final String KEY_DOMAIN = "domain";
     private static final String KEY_PATH = "path";
     private static final String KEY_XPATH = "xpath";
+    private static final String KEY_PROTOCOL_TYPE = "protocolType";
+    private static final String DEFAULT_PROTOCOL_TYPE = "unimp";
     private static final String KEY_EVENT_NAME = "eventName";
     private static final String KEY_ATTRIBUTES = "attributes";
     private static final String KEY_USER_ID = "userId";
@@ -73,7 +75,7 @@ public final class GrowingUniAppPlugin {
             "title",
             "referralPage",
             "orientation",
-            "protocolType",
+            KEY_PROTOCOL_TYPE,
             "textValue",
             "index",
             "xcontent",
@@ -128,10 +130,6 @@ public final class GrowingUniAppPlugin {
                 return;
             }
             TrackerContext trackerContext = UniAppPluginProvider.get().getTrackerContext();
-            if (trackerContext != null && !isDataCollectionEnabled(trackerContext)) {
-                Logger.d(TAG, "Dropped UniMP bridge event for appId=" + appId + ": data collection is disabled.");
-                return;
-            }
             JSONObject envelope = toJsonObject(data, false);
             if (envelope == null) {
                 Logger.w(TAG, "Dropped UniMP bridge event for appId=" + appId + ": invalid or oversized envelope.");
@@ -144,6 +142,10 @@ public final class GrowingUniAppPlugin {
             }
             Object rawPayload = envelope.opt(KEY_DATA);
             if (MSG_DISPATCH_EVENT.equals(messageType)) {
+                if (trackerContext != null && !isDataCollectionEnabled(trackerContext)) {
+                    Logger.d(TAG, "Dropped UniMP dispatchEvent for appId=" + appId + ": data collection is disabled.");
+                    return;
+                }
                 handleDispatchEvent(appId, allowIdentityWrite, rawPayload);
             } else if (MSG_SET_NATIVE_USER_ID.equals(messageType)) {
                 if (allowIdentityWrite) {
@@ -191,6 +193,10 @@ public final class GrowingUniAppPlugin {
             if (path == null || path.isEmpty()) {
                 Logger.w(TAG, "Dropped UniMP PAGE event for appId=" + appId + ": missing path.");
                 return;
+            }
+            String protocolType = extractOptionalString(eventJson, KEY_PROTOCOL_TYPE);
+            if (protocolType == null || protocolType.isEmpty()) {
+                eventJson.put(KEY_PROTOCOL_TYPE, DEFAULT_PROTOCOL_TYPE);
             }
             builder = new HybridPageEvent.Builder();
         } else if (TrackEventType.CUSTOM.equals(eventType)) {
@@ -315,7 +321,7 @@ public final class GrowingUniAppPlugin {
         TrackMainThread.trackMain().postActionToTrackMain(new Runnable() {
             @Override
             public void run() {
-                if (!TrackerContext.initializedSuccessfully() || !isDataCollectionEnabled(trackerContext)) {
+                if (!TrackerContext.initializedSuccessfully()) {
                     return;
                 }
                 action.execute(userInfoProvider);

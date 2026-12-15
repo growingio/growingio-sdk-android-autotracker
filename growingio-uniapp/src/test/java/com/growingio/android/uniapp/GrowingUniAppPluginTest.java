@@ -160,24 +160,48 @@ public class GrowingUniAppPluginTest {
     @Test
     public void dropsEventsWhenSdkUninitializedOrDataCollectionDisabled() throws Exception {
         GrowingUniAppPlugin.configure(Collections.singletonMap(APP_ID_ALLOWED, true));
+        context.getConfigurationProvider().core().setIdMappingEnabled(true);
         String pageEnvelope = envelopeJson("dispatchEvent", pageEventJson("/pages/home").toString());
 
-        // Data collection disabled drops both events and identity writes
+        // Data collection disabled drops dispatchEvent (including LOGIN_USER_ATTRIBUTES),
+        // but still allows identity instructions (setNativeUserId / setNativeUserIdAndUserKey / clearNativeUserId)
         context.getConfigurationProvider().core().setDataCollectionEnabled(false);
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, pageEnvelope);
-        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserId", "blocked-user"));
-        drainTrackMainThread();
+        JSONObject userAttrEvent = new JSONObject();
+        userAttrEvent.put("eventType", TrackEventType.LOGIN_USER_ATTRIBUTES);
+        userAttrEvent.put("timestamp", 1700000000500L);
+        JSONObject attrs = new JSONObject();
+        attrs.put("vip", "gold");
+        userAttrEvent.put("attributes", attrs);
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", userAttrEvent.toString()));
 
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserId", "paused-user"));
+        drainTrackMainThread();
+        Truth.assertThat(capturedEvents).isEmpty();
+        Truth.assertThat(context.getUserInfoProvider().getLoginUserId()).isEqualTo("paused-user");
+
+        JSONObject idAndKey = new JSONObject();
+        idAndKey.put("userId", "paused-user-2");
+        idAndKey.put("userKey", "phone");
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserIdAndUserKey", idAndKey.toString()));
+        drainTrackMainThread();
+        Truth.assertThat(capturedEvents).isEmpty();
+        Truth.assertThat(context.getUserInfoProvider().getLoginUserId()).isEqualTo("paused-user-2");
+        Truth.assertThat(context.getUserInfoProvider().getLoginUserKey()).isEqualTo("phone");
+
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("clearNativeUserId", ""));
+        drainTrackMainThread();
         Truth.assertThat(capturedEvents).isEmpty();
         Truth.assertThat(context.getUserInfoProvider().getLoginUserId()).isEmpty();
+        Truth.assertThat(context.getUserInfoProvider().getLoginUserKey()).isEmpty();
 
-        // Re-enable data collection -> works again
+        // Re-enable data collection -> dispatchEvent works again
         context.getConfigurationProvider().core().setDataCollectionEnabled(true);
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, pageEnvelope);
         drainTrackMainThread();
         Truth.assertThat(capturedEvents).hasSize(1);
 
-        // Shut down SDK -> TrackerContext.initializedSuccessfully() is false -> silently drops without throwing
+        // Shut down SDK -> TrackerContext.initializedSuccessfully() is false -> silently drops both events and identity writes
         capturedEvents.clear();
         tracker.shutdown();
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, pageEnvelope);
@@ -522,20 +546,39 @@ public class GrowingUniAppPluginTest {
     }
 
     @Test
-    public void leavesProtocolTypeEmptyWhenOmittedAndIgnoresEmptyUserId() throws Exception {
+    public void defaultsProtocolTypeToUnimpWhenOmittedOrEmptyAndIgnoresEmptyUserId() throws Exception {
         GrowingUniAppPlugin.configure(Collections.singletonMap(APP_ID_ALLOWED, true));
 
+        // 1. Omitted protocolType -> defaults to "unimp"
         JSONObject pageNoProtocol = new JSONObject();
         pageNoProtocol.put("eventType", AutotrackEventType.PAGE);
         pageNoProtocol.put("timestamp", 1700000000111L);
         pageNoProtocol.put("path", "/pages/no-protocol");
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", pageNoProtocol.toString()));
+
+        // 2. Empty string protocolType -> defaults to "unimp"
+        JSONObject pageEmptyProtocol = new JSONObject();
+        pageEmptyProtocol.put("eventType", AutotrackEventType.PAGE);
+        pageEmptyProtocol.put("timestamp", 1700000000222L);
+        pageEmptyProtocol.put("path", "/pages/empty-protocol");
+        pageEmptyProtocol.put("protocolType", "");
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", pageEmptyProtocol.toString()));
+
+        // 3. Non-string protocolType -> defaults to "unimp"
+        JSONObject pageNonStringProtocol = new JSONObject();
+        pageNonStringProtocol.put("eventType", AutotrackEventType.PAGE);
+        pageNonStringProtocol.put("timestamp", 1700000000333L);
+        pageNonStringProtocol.put("path", "/pages/non-string-protocol");
+        pageNonStringProtocol.put("protocolType", 123);
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("dispatchEvent", pageNonStringProtocol.toString()));
+
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, envelopeJson("setNativeUserId", "keep-user"));
         drainTrackMainThread();
 
-        Truth.assertThat(capturedEvents).hasSize(1);
-        HybridPageEvent pageEvent = (HybridPageEvent) capturedEvents.get(0);
-        Truth.assertThat(pageEvent.getProtocolType()).isEmpty();
+        Truth.assertThat(capturedEvents).hasSize(3);
+        Truth.assertThat(((HybridPageEvent) capturedEvents.get(0)).getProtocolType()).isEqualTo("unimp");
+        Truth.assertThat(((HybridPageEvent) capturedEvents.get(1)).getProtocolType()).isEqualTo("unimp");
+        Truth.assertThat(((HybridPageEvent) capturedEvents.get(2)).getProtocolType()).isEqualTo("unimp");
         Truth.assertThat(context.getUserInfoProvider().getLoginUserId()).isEqualTo("keep-user");
 
         // Empty userId in setNativeUserId must not clear existing userId
