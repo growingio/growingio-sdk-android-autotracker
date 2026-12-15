@@ -36,12 +36,15 @@ import org.json.JSONObject;
 
 import java.lang.reflect.Array;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public final class GrowingUniAppPlugin {
 
@@ -51,13 +54,32 @@ public final class GrowingUniAppPlugin {
     private static final String KEY_MESSAGE_TYPE = "messageType";
     private static final String KEY_DATA = "data";
     private static final String KEY_DOMAIN = "domain";
-    private static final String KEY_PAGE_SHOW_TIMESTAMP = "pageShowTimestamp";
     private static final String KEY_PATH = "path";
     private static final String KEY_XPATH = "xpath";
     private static final String KEY_EVENT_NAME = "eventName";
     private static final String KEY_ATTRIBUTES = "attributes";
     private static final String KEY_USER_ID = "userId";
     private static final String KEY_USER_KEY = "userKey";
+
+    private static final Set<String> ALLOWED_EVENT_FIELDS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            BaseEvent.EVENT_TYPE,
+            KEY_DOMAIN,
+            "timestamp",
+            KEY_PATH,
+            KEY_XPATH,
+            KEY_EVENT_NAME,
+            KEY_ATTRIBUTES,
+            "query",
+            "title",
+            "referralPage",
+            "orientation",
+            "protocolType",
+            "textValue",
+            "index",
+            "xcontent",
+            "xIndex",
+            "hyperlink"
+    )));
 
     private static final String MSG_DISPATCH_EVENT = "dispatchEvent";
     private static final String MSG_SET_NATIVE_USER_ID = "setNativeUserId";
@@ -210,8 +232,8 @@ public final class GrowingUniAppPlugin {
             return;
         }
 
+        stripDisallowedEventFields(eventJson);
         eventJson.put(KEY_DOMAIN, appId);
-        eventJson.remove(KEY_PAGE_SHOW_TIMESTAMP);
 
         EventBuilderProvider.parseFrom(builder, eventJson);
         TrackMainThread.trackMain().postEventToTrackMain(builder);
@@ -336,14 +358,23 @@ public final class GrowingUniAppPlugin {
             return new JSONObject(text);
         }
         if (data instanceof Map<?, ?>) {
-            return mapToJsonObject((Map<?, ?>) data, 0);
+            int[] remaining = new int[]{MAX_PAYLOAD_LENGTH};
+            JSONObject converted = mapToJsonObject((Map<?, ?>) data, 0, remaining);
+            if (converted == null || converted.toString().length() > MAX_PAYLOAD_LENGTH) {
+                return null;
+            }
+            return converted;
         }
         return null;
     }
 
-    private static JSONObject mapToJsonObject(Map<?, ?> map, int depth) throws JSONException {
+    private static JSONObject mapToJsonObject(Map<?, ?> map, int depth, int[] remaining) throws JSONException {
         if (depth > MAX_NESTED_DEPTH) {
             throw new JSONException("Max nesting depth exceeded");
+        }
+        remaining[0] -= 2;
+        if (remaining[0] < 0) {
+            return null;
         }
         JSONObject result = new JSONObject();
         for (Map.Entry<?, ?> entry : map.entrySet()) {
@@ -351,32 +382,57 @@ public final class GrowingUniAppPlugin {
             if (!(key instanceof String)) {
                 continue;
             }
-            Object value = convertValue(entry.getValue(), depth + 1);
+            String keyStr = (String) key;
+            remaining[0] -= keyStr.length() + 4;
+            if (remaining[0] < 0) {
+                return null;
+            }
+            Object value = convertValue(entry.getValue(), depth + 1, remaining);
+            if (remaining[0] < 0) {
+                return null;
+            }
             if (value != null) {
-                result.put((String) key, value);
+                result.put(keyStr, value);
             }
         }
         return result;
     }
 
-    private static Object convertValue(Object value, int depth) throws JSONException {
+    private static Object convertValue(Object value, int depth, int[] remaining) throws JSONException {
         if (value == null || value == JSONObject.NULL) {
             return null;
         }
-        if (value instanceof JSONObject || value instanceof JSONArray
-                || value instanceof String || value instanceof Number || value instanceof Boolean) {
+        if (value instanceof String) {
+            remaining[0] -= ((String) value).length() + 2;
+            return value;
+        }
+        if (value instanceof JSONObject || value instanceof JSONArray) {
+            remaining[0] -= value.toString().length();
+            return value;
+        }
+        if (value instanceof Number || value instanceof Boolean) {
+            remaining[0] -= value.toString().length();
             return value;
         }
         if (value instanceof Map<?, ?>) {
-            return mapToJsonObject((Map<?, ?>) value, depth);
+            return mapToJsonObject((Map<?, ?>) value, depth, remaining);
         }
         if (value instanceof Collection<?>) {
             if (depth > MAX_NESTED_DEPTH) {
                 throw new JSONException("Max nesting depth exceeded");
             }
+            remaining[0] -= 2;
+            if (remaining[0] < 0) {
+                return null;
+            }
             JSONArray array = new JSONArray();
             for (Object item : (Collection<?>) value) {
-                array.put(convertValue(item, depth + 1));
+                Object converted = convertValue(item, depth + 1, remaining);
+                remaining[0] -= 1;
+                if (remaining[0] < 0) {
+                    return null;
+                }
+                array.put(converted);
             }
             return array;
         }
@@ -384,14 +440,39 @@ public final class GrowingUniAppPlugin {
             if (depth > MAX_NESTED_DEPTH) {
                 throw new JSONException("Max nesting depth exceeded");
             }
+            remaining[0] -= 2;
+            if (remaining[0] < 0) {
+                return null;
+            }
             int length = Array.getLength(value);
             JSONArray array = new JSONArray();
             for (int i = 0; i < length; i++) {
-                array.put(convertValue(Array.get(value, i), depth + 1));
+                Object converted = convertValue(Array.get(value, i), depth + 1, remaining);
+                remaining[0] -= 1;
+                if (remaining[0] < 0) {
+                    return null;
+                }
+                array.put(converted);
             }
             return array;
         }
-        return String.valueOf(value);
+        String text = String.valueOf(value);
+        remaining[0] -= text.length() + 2;
+        return text;
+    }
+
+    private static void stripDisallowedEventFields(JSONObject eventJson) {
+        List<String> keysToRemove = new ArrayList<>();
+        Iterator<String> keys = eventJson.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (!ALLOWED_EVENT_FIELDS.contains(key)) {
+                keysToRemove.add(key);
+            }
+        }
+        for (String key : keysToRemove) {
+            eventJson.remove(key);
+        }
     }
 
     private static void sanitizeNullValues(JSONObject jsonObject) {

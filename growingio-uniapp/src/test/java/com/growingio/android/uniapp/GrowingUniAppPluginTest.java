@@ -664,9 +664,68 @@ public class GrowingUniAppPluginTest {
         jsonObjEnvelope.put("messageType", "dispatchEvent");
         jsonObjEnvelope.put("data", bigEvent);
         GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, jsonObjEnvelope);
+        // Normal envelope (Map) with oversized nested Map event
+        Map<String, Object> bigMapAttrs = new HashMap<>();
+        bigMapAttrs.put("blob", bigValue.toString());
+        Map<String, Object> bigMapEvent = new HashMap<>();
+        bigMapEvent.put("eventType", TrackEventType.CUSTOM);
+        bigMapEvent.put("eventName", "oversized_map_event");
+        bigMapEvent.put("attributes", bigMapAttrs);
+        Map<String, Object> nestedMapEnvelope = new HashMap<>();
+        nestedMapEnvelope.put("messageType", "dispatchEvent");
+        nestedMapEnvelope.put("data", bigMapEvent);
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_ALLOWED, BRIDGE_EVENT, nestedMapEnvelope);
 
         drainTrackMainThread();
         Truth.assertThat(capturedEvents).isEmpty();
+    }
+
+    @Test
+    public void stripsDisallowedSystemFieldsBeforeParsing() throws Exception {
+        GrowingUniAppPlugin.configure(Collections.singletonMap(APP_ID_READONLY, false));
+        TrackMainThread.trackMain().postActionToTrackMain(() -> context.getUserInfoProvider().setLoginUserId("native-user", null));
+        drainTrackMainThread();
+
+        List<String> willBuildUserIds = new CopyOnWriteArrayList<>();
+        List<String> willBuildTimezones = new CopyOnWriteArrayList<>();
+        context.getEventBuilderProvider().addEventBuildInterceptor(new EventBuildInterceptor() {
+            @Override
+            public void eventWillBuild(BaseEvent.BaseBuilder<?> eventBuilder) {
+                BaseEvent snapshot = eventBuilder.build();
+                willBuildUserIds.add(snapshot.getUserId());
+                willBuildTimezones.add(snapshot.getTimezoneOffset());
+            }
+
+            @Override
+            public void eventDidBuild(GEvent event) {
+            }
+        });
+
+        JSONObject forged = new JSONObject();
+        forged.put("eventType", TrackEventType.CUSTOM);
+        forged.put("timestamp", 1700000040000L);
+        forged.put("eventName", "forged_system_fields");
+        forged.put("userId", "evil-user");
+        forged.put("userKey", "evil-key");
+        forged.put("sessionId", "evil-session");
+        forged.put("deviceId", "evil-device");
+        forged.put("eventSequenceId", 999999L);
+        forged.put("platform", "EvilOS");
+        forged.put("timezoneOffset", "-999");
+
+        GrowingUniAppPlugin.onUniMPEvent(APP_ID_READONLY, BRIDGE_EVENT, envelopeJson("dispatchEvent", forged.toString()));
+        drainTrackMainThread();
+
+        Truth.assertThat(willBuildUserIds).containsExactly("");
+        Truth.assertThat(willBuildTimezones).containsExactly("");
+        Truth.assertThat(capturedEvents).hasSize(1);
+        HybridCustomEvent built = (HybridCustomEvent) capturedEvents.get(0);
+        Truth.assertThat(built.getUserId()).isEqualTo("native-user");
+        Truth.assertThat(built.getSessionId()).isNotEqualTo("evil-session");
+        Truth.assertThat(built.getDeviceId()).isNotEqualTo("evil-device");
+        Truth.assertThat(built.getEventSequenceId()).isNotEqualTo(999999L);
+        Truth.assertThat(built.getPlatform()).isEqualTo("Android");
+        Truth.assertThat(built.getTimezoneOffset()).isNotEqualTo("-999");
     }
 
     private static String envelopeJson(String messageType, String data) throws JSONException {
